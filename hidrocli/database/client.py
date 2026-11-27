@@ -24,7 +24,7 @@
 
 from datetime import datetime
 
-from sqlalchemy                  import func
+from sqlalchemy                  import and_, func, or_
 from sqlalchemy.dialects.sqlite  import insert as sqlite_insert
 from sqlalchemy.sql              import elements
 
@@ -315,32 +315,53 @@ def update_jobs(jobs: List[HidroJob], job_name: str) -> None:
     client_session.close()
 
 
-def iter_jobs(job_name: str, filters: List[elements], chunk_size: int = 1000):
+def iter_jobs(job_name: str, filters: List[elements], chunk_size: int = 1000,
+              recent_first: bool = False):
     """Yield jobs in bounded keyset pages.
 
     Only ``chunk_size`` ORM instances are alive at a time, so scheduling a
     table with millions of rows no longer hydrates the whole queue. Instances
     are detached before the session closes so callers can enqueue and mutate
     them safely.
+
+    ``recent_first`` orders dated job tables by date descending, with ``ID`` as
+    the tiebreaker. Base job tables have no date column and remain in ID order.
     """
 
     model      = get_job_model(job_name)
     chunk_size = max(1, chunk_size)
+    date_column = None
+    if recent_first:
+        date_column = getattr(model, "FromDate", None)
+        if date_column is None:
+            date_column = getattr(model, "Date", None)
     last_id    = 0
+    last_date  = None
 
     while True:
         client_session = CLIENT_DB.get_session()
         try:
-            chunk = (
-                client_session.query(model)
-                .filter(*filters, model.ID > last_id)
-                .order_by(model.ID)
-                .limit(chunk_size)
-                .all()
-            )
+            query = client_session.query(model).filter(*filters)
+            if date_column is not None:
+                if last_date is not None:
+                    query = query.filter(or_(
+                        date_column < last_date,
+                        and_(
+                            date_column == last_date,
+                            model.ID < last_id,
+                        ),
+                    ))
+                query = query.order_by(date_column.desc(), model.ID.desc())
+            else:
+                query = query.filter(model.ID > last_id).order_by(model.ID)
+
+            chunk = query.limit(chunk_size).all()
             for job in chunk:
                 client_session.expunge(job)
-            last_id = chunk[-1].ID if chunk else 0
+            if chunk:
+                last_id = chunk[-1].ID
+                if date_column is not None:
+                    last_date = getattr(chunk[-1], date_column.key)
         finally:
             client_session.close()
 

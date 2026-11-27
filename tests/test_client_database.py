@@ -289,6 +289,80 @@ def test_iter_jobs_streams_bounded_pages(client_db):
     assert [len(page) for page in pages] == [10, 10, 5]
 
 
+def test_iter_jobs_recent_first_orders_series_by_from_date(client_db):
+    insert_jobs([
+        SeriesJobs(
+            HidroTable="Chuvas",
+            StationID=station,
+            FromDate=start,
+            ToDate=start + timedelta(days=365),
+            Status=1,
+        )
+        for station, start in enumerate(
+            [datetime(2020, 1, 1), datetime(2022, 1, 1),
+             datetime(2021, 1, 1), datetime(2021, 1, 1)],
+            start=1,
+        )
+    ])
+
+    jobs = list(iter_jobs(
+        "Chuvas",
+        [SeriesJobs.HidroTable == "Chuvas"],
+        chunk_size=2,
+        recent_first=True,
+    ))
+
+    assert [(job.FromDate, job.ID) for job in jobs] == sorted(
+        [(job.FromDate, job.ID) for job in jobs],
+        reverse=True,
+    )
+
+
+def test_iter_jobs_recent_first_orders_telemetry_by_date(client_db):
+    insert_jobs([
+        TelemetryJobs(
+            HidroTable="Telemetria",
+            StationID=station,
+            Date=job_date,
+            Range="DIAS_30",
+            Status=1,
+        )
+        for station, job_date in enumerate(
+            [datetime(2020, 1, 1), datetime(2022, 1, 1),
+             datetime(2021, 1, 1), datetime(2021, 1, 1)],
+            start=1,
+        )
+    ])
+
+    jobs = list(iter_jobs(
+        "Telemetria",
+        [TelemetryJobs.HidroTable == "Telemetria"],
+        chunk_size=2,
+        recent_first=True,
+    ))
+
+    assert [(job.Date, job.ID) for job in jobs] == sorted(
+        [(job.Date, job.ID) for job in jobs],
+        reverse=True,
+    )
+
+
+def test_iter_jobs_recent_first_keeps_base_in_id_order(client_db):
+    insert_jobs([
+        BaseJobs(HidroTable="Bacia", Status=1)
+        for _ in range(3)
+    ])
+
+    jobs = list(iter_jobs(
+        "Bacia",
+        [BaseJobs.HidroTable == "Bacia"],
+        chunk_size=2,
+        recent_first=True,
+    ))
+
+    assert [job.ID for job in jobs] == sorted(job.ID for job in jobs)
+
+
 def test_get_station_ids_filters_by_series_and_stations(client_db):
     insert_jobs([
         SeriesJobs(

@@ -218,17 +218,22 @@ def test_create_series_jobs_inserts_in_chunks(mock_period, monkeypatch):
     assert all(size <= 4 for size in chunks)
 
 
+@pytest.mark.parametrize("recent_first", [False, True])
 @patch('hidrocli.jobs.runner.count_job_by_status', return_value=[])
 @patch('hidrocli.jobs.runner.write_queue')
 @patch('hidrocli.jobs.runner.db_writer')
 @patch('hidrocli.jobs.runner.handle_job_request')
 @patch('hidrocli.jobs.runner.iter_jobs')
 def test_trigger_job_streams_jobs(mock_iter, mock_handle, mock_writer,
-                                  mock_queue, mock_count, monkeypatch):
+                                  mock_queue, mock_count, monkeypatch,
+                                  recent_first):
     mock_iter.return_value = iter([
         MagicMock(ID=index) for index in range(20)
     ])
-    _set_config(monkeypatch, MAX_WORKERS=2, BATCH_SIZE=5)
+    _set_config(
+        monkeypatch, MAX_WORKERS=2, BATCH_SIZE=5,
+        RECENT_FIRST=recent_first,
+    )
 
     hidrocli.jobs.runner.trigger_job(
         hidrocli.jobs.runner.JobConfig.Series.RAIN, ["filter"], 20
@@ -236,7 +241,8 @@ def test_trigger_job_streams_jobs(mock_iter, mock_handle, mock_writer,
 
     assert mock_handle.call_count == 20
     mock_iter.assert_called_once_with(
-        hidrocli.jobs.runner.JobConfig.Series.RAIN, ["filter"], 5
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, ["filter"], 5,
+        recent_first=recent_first,
     )
     mock_queue.put.assert_called_once()
 

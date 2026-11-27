@@ -48,6 +48,7 @@ class Config(NamedTuple):
     CLIENT_PATH: str  = "db/client.db"
     MAX_WORKERS: int  = 10
     BATCH_SIZE:  int  = 1000
+    RECENT_FIRST: bool = False
     SKIP_SERIES_JOBS: bool = False
     SKIP_FOR:  tuple = ()
     RUN_FOR:   tuple = ()
@@ -95,6 +96,9 @@ def parse_config(argv=None):
 
     parser.add_argument('--batch-size',  type=int, default=1000,
                         help='Jobs fetched per page and write-queue capacity')
+
+    parser.add_argument('--recent-first', action='store_true', default=False,
+                        help='Request newest series and telemetry windows first')
 
     parser.add_argument('--log-level', default='INFO',
                         choices=['TRACE', 'VERBOSE', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'NONE'],
@@ -154,6 +158,7 @@ def parse_config(argv=None):
         CLIENT_PATH  = args.client,
         MAX_WORKERS  = args.max_workers,
         BATCH_SIZE   = args.batch_size,
+        RECENT_FIRST = args.recent_first,
         SKIP_SERIES_JOBS = args.skip_series_jobs,
         SKIP_FOR     = tuple(args.skip_for),
         RUN_FOR      = tuple(args.run_for),

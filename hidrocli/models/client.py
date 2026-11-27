@@ -206,6 +206,9 @@ class SeriesJobs(HidroJob):
     """
 
     __tablename__ = 'SeriesJobs'
+    __table_args__ = (
+        Index('ix_series_jobs_recent', 'FromDate', 'ID'),
+    )
 
     StationID = Column(BigInteger, nullable=False)
     """ int: station code whose data will be requested. """
@@ -245,6 +248,7 @@ class TelemetryJobs(HidroJob):
     __tablename__ = 'TelemetryJobs'
     __table_args__ = (
         UniqueConstraint('StationID', 'Date', name='uq_telemetry_job'),
+        Index('ix_telemetry_jobs_recent', 'Date', 'ID'),
     )
 
     StationID = Column(BigInteger, nullable=False)

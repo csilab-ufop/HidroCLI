@@ -1059,7 +1059,8 @@ def trigger_job(job_config: JobConfig, filters, total: int) -> None:
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         pending = set()
-        for job in iter_jobs(job_config, filters, batch_size):
+        for job in iter_jobs(job_config, filters, batch_size,
+                             recent_first=CONFIG.RECENT_FIRST):
             pending.add(executor.submit(handle_job_request, job, job_config))
             if len(pending) >= 2 * workers:
                 done, pending = wait(

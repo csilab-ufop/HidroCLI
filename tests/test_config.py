@@ -39,6 +39,7 @@ def test_parse_config_defaults():
     assert cfg.HIDRO_PATH   == 'db/hidro.db'
     assert cfg.MAX_WORKERS  == 10
     assert cfg.BATCH_SIZE   == 1000
+    assert cfg.RECENT_FIRST is False
     assert cfg.FILTER       == 'DATA_ULTIMA_ATUALIZACAO'
     assert cfg.STATIONS     == ()
     assert cfg.SKIP_FOR     == ()
@@ -64,6 +65,11 @@ def test_parse_config_custom():
     assert cfg.HIDRO_PATH  == 'custom/hidro.db'
     assert cfg.MAX_WORKERS == 5
     assert cfg.BATCH_SIZE  == 500
+
+
+def test_parse_config_recent_first():
+    assert parse_config([]).RECENT_FIRST is False
+    assert parse_config(['--recent-first']).RECENT_FIRST is True
 
 
 def test_parse_config_filter_and_stations():
