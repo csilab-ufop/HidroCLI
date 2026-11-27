@@ -416,23 +416,38 @@ def telemetry_windows(start, end, active=False):
     return windows
 
 
-def _telemetry_station_windows(row, yesterday):
+def _telemetry_station_windows(row, cutoff):
     """Return every ``(StationID, Date, Range)`` window for one station row."""
 
     station = row[0]
     start   = _as_datetime(row[1], CONFIG.INITIAL_DATE)
     end     = _as_datetime(row[2], CONFIG.FINAL_DATE)
+    cutoff  = _as_datetime(cutoff)
+
     if start is None:
         return []
-    if end is None:
-        windows = telemetry_windows(start, yesterday, active=True)
+    if start > cutoff:
+        logger.trace(
+            f"Telemetry: start {start} is after now for station {station}"
+        )
+        return []
+
+    if end is None or end > cutoff:
+        if end is not None:
+            logger.debug(
+                f"Telemetry: treating end {end} as active for station {station}"
+            )
+        end = cutoff
+        active = True
     elif start > end:
-        logger.debug(
+        logger.trace(
             f"Telemetry: invalid period {start}..{end} for station {station}"
         )
         return []
     else:
-        windows = telemetry_windows(start, end, active=False)
+        active = False
+
+    windows = telemetry_windows(start, end, active=active)
     return [(station, window_date, range_) for window_date, range_ in windows]
 
 
@@ -480,7 +495,10 @@ def create_telemetry_jobs(stations, job_config, today=None) -> None:
     batches, so the same ``(StationID, Date)`` window cannot be inserted twice.
     """
 
-    yesterday  = (today or date.today()) - timedelta(days=1)
+    cutoff     = (
+        datetime.combine(today, datetime.max.time())
+        if today is not None else datetime.now()
+    )
     chunk_size = _batch_size()
     stations   = list(stations)
     batch      = []
@@ -495,7 +513,7 @@ def create_telemetry_jobs(stations, job_config, today=None) -> None:
         batch.clear()
 
     for row in stations:
-        batch.extend(_telemetry_station_windows(row, yesterday))
+        batch.extend(_telemetry_station_windows(row, cutoff))
         if len(batch) >= chunk_size:
             flush()
         bar.update(1)
@@ -516,15 +534,17 @@ def create_telemetry_jobs(stations, job_config, today=None) -> None:
 def _telemetry_tail_rows(stations, existing, job_config):
     """Return due active-station rows that need newer telemetry windows."""
 
+    now = datetime.now()
     active = [
         row for row in stations
-        if row[0] in existing and row[2] is None
+        if row[0] in existing and (
+            row[2] is None or _as_datetime(row[2]) > now
+        )
     ]
     if not active:
         return []
 
     bounds = get_telemetry_job_bounds(job_config, [row[0] for row in active])
-    yesterday = date.today() - timedelta(days=1)
     rows = []
     for row in active:
         latest = bounds.get(row[0])
@@ -532,7 +552,7 @@ def _telemetry_tail_rows(stations, existing, job_config):
             rows.append(row)
             continue
         next_date = latest + TELEMETRY_RANGES["DIAS_30"]
-        if next_date.date() <= yesterday:
+        if next_date <= now:
             rows.append((row[0], latest, None))
     return rows
 
@@ -543,6 +563,7 @@ def check_telemetry_job(job_config: JobConfig) -> None:
     Stations without any job get a full plan. Existing stations are only
     reconciled when a date window was requested, otherwise only active
     stations receive new tail windows once the latest one is exhausted.
+    Invalid inventory periods are skipped while windows are planned.
     """
 
     stations = get_telemetry_stations(CONFIG.STATIONS or None)

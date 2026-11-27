@@ -161,6 +161,21 @@ def test_plan_skips_invalid_period():
     ]
 
 
+def test_plan_caps_far_future_end():
+    rows = [(1, datetime(2024, 1, 1), datetime(2100, 1, 1))]
+
+    assert plan(rows, today=date(2024, 2, 1)) == [
+        (1, date(2024, 1, 1), "DIAS_30"),
+        (1, date(2024, 1, 31), "DIAS_30"),
+    ]
+
+
+def test_plan_skips_future_start():
+    rows = [(1, datetime(8018, 12, 1), None)]
+
+    assert plan(rows, today=date(2024, 3, 1)) == []
+
+
 def test_plan_clamps_to_requested_dates(monkeypatch):
     _set_config(
         monkeypatch,
@@ -434,18 +449,19 @@ def test_check_telemetry_job_creates_only_missing_stations(
     assert [row[0] for row in rows] == [2]
 
 
+@pytest.mark.parametrize("end", [None, datetime(2100, 1, 1)])
 @patch('hidrocli.jobs.runner.trigger_job')
 @patch('hidrocli.jobs.runner.count_job', return_value=0)
 @patch('hidrocli.jobs.runner.get_telemetry_stations')
 @patch('hidrocli.jobs.runner.create_telemetry_jobs')
 def test_check_telemetry_job_appends_due_active_tail(
         mock_create, mock_stations, mock_count, mock_trigger,
-        client_db, monkeypatch):
+        client_db, monkeypatch, end):
     latest = datetime.combine(
         date.today() - timedelta(days=60), datetime.min.time()
     )
     insert_telemetry_job(client_db, 1, latest)
-    mock_stations.return_value = [(1, datetime(2024, 1, 1), None)]
+    mock_stations.return_value = [(1, datetime(2024, 1, 1), end)]
     _set_config(
         monkeypatch, STATIONS=(), INITIAL_DATE=None, FINAL_DATE=None,
     )
