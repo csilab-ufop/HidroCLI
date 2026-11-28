@@ -50,6 +50,8 @@ def test_parse_config_defaults():
     assert cfg.READ_JSON    is False
     assert cfg.JSON_DIR     == 'json'
     assert cfg.TRACE_RECORDS is False
+    assert cfg.RETRY_INVALID is False
+    assert cfg.RESET_RETRIES is False
 
 
 def test_parse_config_custom():
@@ -93,6 +95,12 @@ def test_parse_config_read_json_flag():
 def test_parse_config_trace_records_flag():
     cfg = parse_config(['--trace-records'])
     assert cfg.TRACE_RECORDS is True
+
+
+def test_parse_config_queue_recovery_flags():
+    cfg = parse_config(['--retry-invalid', '--reset-retries'])
+    assert cfg.RETRY_INVALID is True
+    assert cfg.RESET_RETRIES is True
 
 
 def test_parse_config_selection_includes_telemetry():

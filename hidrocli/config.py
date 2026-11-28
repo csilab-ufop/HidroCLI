@@ -60,6 +60,8 @@ class Config(NamedTuple):
     READ_JSON:    bool = False
     JSON_DIR:     str  = "json"
     TRACE_RECORDS: bool = False
+    RETRY_INVALID: bool = False
+    RESET_RETRIES: bool = False
 
 
 _DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
@@ -146,6 +148,11 @@ def parse_config(argv=None):
     parser.add_argument('--trace-records', action='store_true', default=False,
                         help='Save JobRecords provenance for written data rows')
 
+    parser.add_argument('--retry-invalid', action='store_true', default=False,
+                        help='Requeue invalid jobs as pending before running')
+    parser.add_argument('--reset-retries', action='store_true', default=False,
+                        help='Reset failed attempt counters for selected series and telemetry jobs')
+
     args = parser.parse_args(argv)
 
     if (args.initial_date is not None and args.final_date is not None and
@@ -170,6 +177,8 @@ def parse_config(argv=None):
         READ_JSON    = args.read_json,
         JSON_DIR     = args.json_dir,
         TRACE_RECORDS = args.trace_records,
+        RETRY_INVALID = args.retry_invalid,
+        RESET_RETRIES = args.reset_retries,
     )
 
 

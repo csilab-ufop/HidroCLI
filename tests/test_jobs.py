@@ -1402,6 +1402,103 @@ def test_check_series_job_warns_for_unknown_station(
     assert "99" in caplog.text
 
 
+@patch('hidrocli.jobs.runner.reset_jobs', return_value=1)
+def test_prepare_job_resets_series_with_run_scope(mock_reset, monkeypatch):
+    initial = datetime(2020, 1, 1)
+    final   = datetime(2021, 1, 1)
+    _set_config(
+        monkeypatch, RETRY_INVALID=True, RESET_RETRIES=True,
+        STATIONS=[7], INITIAL_DATE=initial, FINAL_DATE=final,
+    )
+
+    hidrocli.jobs.runner._prepare_job(
+        hidrocli.jobs.runner.JobConfig.Series.RAIN
+    )
+
+    invalid, retries = mock_reset.call_args_list
+    assert invalid.args == (
+        hidrocli.jobs.runner.JobConfig.Series.RAIN,
+        {
+            "Status":  hidrocli.jobs.runner.JobConfig.Status.PENDING.value,
+            "Retries": 0,
+        },
+        [hidrocli.jobs.runner.JobConfig.Status.INVALID.value],
+    )
+    assert invalid.kwargs == {
+        "stations": [7], "initial_date": initial, "final_date": final,
+    }
+    assert retries.args == (
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, {"Retries": 0},
+    )
+    assert retries.kwargs == {
+        "stations": [7], "initial_date": initial, "final_date": final,
+    }
+
+
+@patch('hidrocli.jobs.runner.reset_jobs', return_value=0)
+def test_prepare_job_omits_series_scope_for_base(mock_reset, monkeypatch):
+    _set_config(
+        monkeypatch, RETRY_INVALID=True, RESET_RETRIES=True,
+        STATIONS=[7], INITIAL_DATE=datetime(2020, 1, 1),
+    )
+
+    hidrocli.jobs.runner._prepare_job(
+        hidrocli.jobs.runner.JobConfig.Base.BASIN
+    )
+
+    invalid, retries = mock_reset.call_args_list
+    assert invalid.args == (
+        hidrocli.jobs.runner.JobConfig.Base.BASIN,
+        {
+            "Status":  hidrocli.jobs.runner.JobConfig.Status.PENDING.value,
+            "Retries": 0,
+        },
+        [hidrocli.jobs.runner.JobConfig.Status.INVALID.value],
+    )
+    assert invalid.kwargs == {}
+    assert retries.args == (
+        hidrocli.jobs.runner.JobConfig.Base.BASIN, {"Retries": 0},
+    )
+    assert retries.kwargs == {}
+
+
+@patch('hidrocli.jobs.runner.reset_jobs')
+def test_prepare_job_skips_resets_without_flags(mock_reset, monkeypatch):
+    _set_config(monkeypatch, RETRY_INVALID=False, RESET_RETRIES=False)
+
+    hidrocli.jobs.runner._prepare_job(
+        hidrocli.jobs.runner.JobConfig.Series.RAIN
+    )
+
+    mock_reset.assert_not_called()
+
+
+def test_run_prepares_each_base_job_before_checking(monkeypatch):
+    """Queue resets happen once before recursion into the base-job checks."""
+
+    import hidrocli.jobs.runner as runner
+
+    calls = []
+    monkeypatch.setattr(runner, "_announce", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "_print_job_header", lambda job: None)
+    monkeypatch.setattr(
+        runner, "_prepare_job",
+        lambda job: calls.append(("prepare", job)),
+    )
+    monkeypatch.setattr(
+        runner, "check_base_job",
+        lambda job: calls.append(("check", job)),
+    )
+    monkeypatch.setattr(runner, "CONFIG", runner.CONFIG)
+
+    runner.run(runner.CONFIG._replace(SKIP_SERIES_JOBS=True))
+
+    expected = []
+    for job in runner.JobConfig.Base:
+        expected.extend([("prepare", job), ("check", job)])
+    assert calls == expected
+
+
 @patch('hidrocli.jobs.runner.create_job_filters', return_value=[])
 @patch('hidrocli.jobs.runner.trigger_job')
 @patch('hidrocli.jobs.runner.count_job', side_effect=[2, 0])

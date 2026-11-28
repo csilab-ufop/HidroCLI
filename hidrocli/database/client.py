@@ -24,7 +24,7 @@
 
 from datetime import datetime
 
-from sqlalchemy                  import and_, func, or_
+from sqlalchemy                  import and_, func, or_, update
 from sqlalchemy.dialects.sqlite  import insert as sqlite_insert
 from sqlalchemy.sql              import elements
 
@@ -198,6 +198,42 @@ def create_job_filters(job_name: str, status: List[int], last_check: bool,
             from sqlalchemy import or_
             filters.append(or_(*sub_filters))
     return filters
+
+
+def reset_jobs(job_name: str, values: dict, statuses=(), stations=(),
+               initial_date=None, final_date=None) -> int:
+    """Update selected jobs, ignoring fields the job model does not have.
+
+    ``statuses`` limits the update to rows with those status values. When it is
+    empty every row for the job type is eligible. Zero-valued retry counters
+    are skipped only for a retry-only reset, so requeueing invalid jobs still
+    clears counters that were already zero.
+    """
+
+    model  = get_job_model(job_name)
+    values = {
+        key: value for key, value in values.items()
+        if key in model.__table__.columns
+    }
+    if not values:
+        return 0
+
+    filters = create_job_filters(
+        job_name, list(statuses), last_check=False,
+        stations=stations, initial_date=initial_date, final_date=final_date,
+    )
+    if "Retries" in values and not statuses:
+        filters.append(func.coalesce(model.Retries, 0) != 0)
+
+    client_session = CLIENT_DB.get_session()
+    try:
+        result = client_session.execute(
+            update(model).where(*filters).values(**values)
+        )
+        client_session.commit()
+        return result.rowcount or 0
+    finally:
+        client_session.close()
 
     
 def count_job(job_name: str, filters: List[elements]) -> int:

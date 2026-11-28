@@ -237,14 +237,156 @@ def test_create_job_filters_scopes_selected_stations(client_db):
     assert count_job("Chuvas", filters) == 1
 
 
+def test_reset_invalid_jobs_requeues_and_clears_retries(client_db):
+    insert_jobs([
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=1,
+            FromDate=datetime(2020, 1, 1), ToDate=datetime(2021, 1, 1),
+            Status=JobStatus.INVALID.value, Retries=2,
+        ),
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=2,
+            FromDate=datetime(2020, 1, 1), ToDate=datetime(2021, 1, 1),
+            Status=JobStatus.INVALID.value, Retries=0,
+        ),
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=3,
+            FromDate=datetime(2020, 1, 1), ToDate=datetime(2021, 1, 1),
+            Status=JobStatus.PENDING.value, Retries=2,
+        ),
+    ])
+
+    assert reset_jobs(
+        "Chuvas",
+        {"Status": JobStatus.PENDING.value, "Retries": 0},
+        [JobStatus.INVALID.value],
+    ) == 2
+
+    session = client_db.get_session()
+    try:
+        jobs = {
+            job.StationID: job for job in session.query(SeriesJobs).all()
+        }
+    finally:
+        session.close()
+
+    assert jobs[1].Status  == JobStatus.PENDING.value
+    assert jobs[1].Retries == 0
+    assert jobs[2].Status  == JobStatus.PENDING.value
+    assert jobs[2].Retries == 0
+    assert jobs[3].Status  == JobStatus.PENDING.value
+    assert jobs[3].Retries == 2
+
+
+def test_reset_invalid_jobs_honors_run_filters(client_db):
+    insert_jobs([
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=station,
+            FromDate=start, ToDate=start + timedelta(days=365),
+            Status=JobStatus.INVALID.value,
+        )
+        for station, start in [
+            (1, datetime(2020, 1, 1)),
+            (1, datetime(2022, 1, 1)),
+            (2, datetime(2020, 1, 1)),
+        ]
+    ])
+
+    changed = reset_jobs(
+        "Chuvas",
+        {"Status": JobStatus.PENDING.value, "Retries": 0},
+        [JobStatus.INVALID.value],
+        stations=[1],
+        initial_date=datetime(2019, 1, 1),
+        final_date=datetime(2021, 1, 1),
+    )
+
+    session = client_db.get_session()
+    try:
+        statuses = {
+            (job.StationID, job.FromDate): job.Status
+            for job in session.query(SeriesJobs).all()
+        }
+    finally:
+        session.close()
+
+    assert changed == 1
+    assert statuses[(1, datetime(2020, 1, 1))] == JobStatus.PENDING.value
+    assert statuses[(1, datetime(2022, 1, 1))] == JobStatus.INVALID.value
+    assert statuses[(2, datetime(2020, 1, 1))] == JobStatus.INVALID.value
+
+
+def test_reset_invalid_jobs_uses_telemetry_date_column(client_db):
+    insert_jobs([
+        TelemetryJobs(
+            HidroTable="Telemetria", StationID=1, Date=job_date,
+            Range="DIAS_30", Status=JobStatus.INVALID.value, Retries=2,
+        )
+        for job_date in (datetime(2020, 1, 1), datetime(2021, 1, 1))
+    ])
+
+    changed = reset_jobs(
+        "Telemetria",
+        {"Status": JobStatus.PENDING.value, "Retries": 0},
+        [JobStatus.INVALID.value],
+        stations=[1],
+        initial_date=datetime(2019, 1, 1),
+        final_date=datetime(2020, 12, 31),
+    )
+
+    session = client_db.get_session()
+    try:
+        jobs = {
+            job.Date: job for job in session.query(TelemetryJobs).all()
+        }
+    finally:
+        session.close()
+
+    assert changed == 1
+    assert jobs[datetime(2020, 1, 1)].Status  == JobStatus.PENDING.value
+    assert jobs[datetime(2020, 1, 1)].Retries == 0
+    assert jobs[datetime(2021, 1, 1)].Status  == JobStatus.INVALID.value
+    assert jobs[datetime(2021, 1, 1)].Retries == 2
+
+
+def test_reset_job_retries_clears_only_selected_jobs(client_db):
+    insert_jobs([
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=station,
+            FromDate=datetime(2020, 1, 1), ToDate=datetime(2021, 1, 1),
+            Status=JobStatus.FAILED.value, Retries=retries,
+        )
+        for station, retries in [(1, 3), (2, 2), (3, 0)]
+    ])
+
+    changed = reset_jobs("Chuvas", {"Retries": 0}, stations=[1, 3])
+
+    session = client_db.get_session()
+    try:
+        retries = {
+            job.StationID: job.Retries
+            for job in session.query(SeriesJobs).all()
+        }
+    finally:
+        session.close()
+
+    assert changed == 1
+    assert retries == {1: 0, 2: 2, 3: 0}
+
+
+def test_reset_job_retries_ignores_jobs_without_counter(client_db):
+    insert_jobs([BaseJobs(HidroTable="Bacia", Status=JobStatus.FAILED.value)])
+
+    assert reset_jobs("Bacia", {"Retries": 0}) == 0
+
+
 @pytest.mark.parametrize("job_type, jobs", [
     (BaseJobs, [
-        BaseJobs(HidroTable="Bacia",     Status=1),
-        BaseJobs(HidroTable="SubBacia",  Status=2),
-        BaseJobs(HidroTable="Entidade",  Status=3),
-        BaseJobs(HidroTable="Municipio", Status=4),
-        BaseJobs(HidroTable="Rio",       Status=5),
-        BaseJobs(HidroTable="Estado",    Status=6),
+        BaseJobs(HidroTable="Bacia",     Status=JobStatus.PENDING.value),
+        BaseJobs(HidroTable="SubBacia",  Status=JobStatus.FAILED.value),
+        BaseJobs(HidroTable="Entidade",  Status=JobStatus.INVALID.value),
+        BaseJobs(HidroTable="Municipio", Status=JobStatus.COMPLETED.value),
+        BaseJobs(HidroTable="Rio",       Status=JobStatus.EMPTY.value),
     ]),
 ])
 def test_count_jobs_by_status(client_db, job_type, jobs, request):

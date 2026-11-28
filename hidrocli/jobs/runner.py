@@ -47,7 +47,7 @@ from hidrocli.database.client import (
     add_token, count_client, count_job, count_job_by_status,
     create_job_filters, get_credentials, get_job_model, get_station_ids,
     get_telemetry_job_bounds, get_telemetry_job_keys, get_token_model,
-    insert_jobs, insert_jobs_bulk, iter_jobs,
+    insert_jobs, insert_jobs_bulk, iter_jobs, reset_jobs,
     update_job_mappings, update_jobs, update_token, upsert_job_records,
 )
 from hidrocli.database.hidro import (
@@ -1612,6 +1612,40 @@ def filter_repeated_series_items(job_config: JobConfig, items):
     return filtered
 
 
+def _prepare_job(job_config) -> None:
+    """Apply ``--retry-invalid`` and ``--reset-retries`` once per job type.
+
+    This runs before the job checks and their recursion. Resetting inside a
+    recursive check could requeue a job that is immediately marked INVALID
+    again and keep the recursion alive.
+    """
+
+    scope = (
+        {
+            "stations":     CONFIG.STATIONS,
+            "initial_date": CONFIG.INITIAL_DATE,
+            "final_date":   CONFIG.FINAL_DATE,
+        }
+        if isinstance(job_config, (JobConfig.Series, JobConfig.Telemetry))
+        else {}
+    )
+
+    if CONFIG.RETRY_INVALID:
+        requeued = reset_jobs(
+            job_config,
+            {"Status": JobConfig.Status.PENDING.value, "Retries": 0},
+            [JobConfig.Status.INVALID.value],
+            **scope,
+        )
+        if requeued:
+            _announce(f"Requeued {requeued} invalid jobs for {job_config}.")
+
+    if CONFIG.RESET_RETRIES:
+        reset = reset_jobs(job_config, {"Retries": 0}, **scope)
+        if reset:
+            _announce(f"Reset retries for {reset} jobs for {job_config}.")
+
+
 def run(config: Config):
     """Run every base and series job using ``config``."""
 
@@ -1622,6 +1656,7 @@ def run(config: Config):
     for job in JobConfig.Base:
         _announce(rule)
         _print_job_header(job)
+        _prepare_job(job)
         check_base_job(job)
 
     if CONFIG.SKIP_SERIES_JOBS:
@@ -1635,5 +1670,6 @@ def run(config: Config):
             _announce(f"Skiping job for {job}.")
             continue
         _print_job_header(job)
+        _prepare_job(job)
         (check_telemetry_job if isinstance(job, JobConfig.Telemetry)
          else check_series_job)(job)
