@@ -26,7 +26,7 @@
 from sqlalchemy import (
     Column, Integer, String,
     DateTime, ForeignKey, BigInteger,
-    SmallInteger, UniqueConstraint, Index
+    SmallInteger, UniqueConstraint, Index, CheckConstraint
 )
 from sqlalchemy.orm import declarative_base
 from datetime import datetime
@@ -36,6 +36,9 @@ ClientBase = declarative_base()
 
 FILTERS = ("DATA_LEITURA", "DATA_ULTIMA_ATUALIZACAO")
 """Date filters accepted by the ANA series endpoints."""
+
+MAX_SERIES_DAYS = 366
+"""Maximum date span accepted by the ANA series endpoints, in days."""
 
 
 class JobStatus(Enum):
@@ -207,6 +210,11 @@ class SeriesJobs(HidroJob):
 
     __tablename__ = 'SeriesJobs'
     __table_args__ = (
+        CheckConstraint(
+            f"julianday(ToDate) - julianday(FromDate) "
+            f"BETWEEN 0 AND {MAX_SERIES_DAYS}",
+            name='ck_series_jobs_window',
+        ),
         Index('ix_series_jobs_recent', 'FromDate', 'ID'),
     )
 

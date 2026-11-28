@@ -27,6 +27,8 @@ from unittest.mock import patch
 
 from datetime import datetime, timedelta
 
+from sqlalchemy.exc import IntegrityError
+
 from hidrocli.config import setup_logger
 from hidrocli.database        import *
 from hidrocli.database.client import *
@@ -499,6 +501,94 @@ def test_update_series_job_reconciles_stale_window_within_one_year(
         and job.ToDate == datetime(1911, 5, 1)
         for job in jobs
     )
+
+
+def test_series_job_check_rejects_window_over_one_year(client_db):
+    session = client_db.get_session()
+    try:
+        session.add(SeriesJobs(
+            HidroTable="Chuvas", StationID=1,
+            FromDate=datetime(2020, 1, 1), ToDate=datetime(2021, 1, 2),
+            Status=JobStatus.PENDING.value,
+        ))
+        with pytest.raises(IntegrityError):
+            session.commit()
+    finally:
+        session.rollback()
+        session.close()
+
+
+def test_series_job_check_rejects_reversed_window(client_db):
+    session = client_db.get_session()
+    try:
+        session.add(SeriesJobs(
+            HidroTable="Chuvas", StationID=1,
+            FromDate=datetime(2021, 1, 1), ToDate=datetime(2020, 1, 1),
+            Status=JobStatus.PENDING.value,
+        ))
+        with pytest.raises(IntegrityError):
+            session.commit()
+    finally:
+        session.rollback()
+        session.close()
+
+
+def test_series_job_check_accepts_one_year_boundary(client_db):
+    insert_jobs([
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=1,
+            FromDate=datetime(2020, 1, 1), ToDate=datetime(2021, 1, 1),
+            Status=JobStatus.PENDING.value,
+        ),
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=2,
+            FromDate=datetime(2020, 1, 1), ToDate=datetime(2020, 1, 1),
+            Status=JobStatus.PENDING.value,
+        ),
+    ])
+    session = client_db.get_session()
+    try:
+        assert session.query(SeriesJobs).count() == 2
+    finally:
+        session.close()
+
+
+def test_series_job_check_rejects_bulk_window_update(client_db):
+    """The former reset path cannot reintroduce an oversized window."""
+
+    insert_jobs([SeriesJobs(
+        HidroTable="Chuvas", StationID=1,
+        FromDate=datetime(2020, 6, 1), ToDate=datetime(2021, 1, 1),
+        Status=JobStatus.PENDING.value,
+    )])
+    session = client_db.get_session()
+    try:
+        with pytest.raises(IntegrityError):
+            session.query(SeriesJobs).filter(
+                SeriesJobs.StationID == 1
+            ).update(
+                {SeriesJobs.ToDate: datetime(2026, 11, 26)},
+                synchronize_session=False,
+            )
+            session.commit()
+    finally:
+        session.rollback()
+        session.close()
+
+
+def test_series_job_delete_still_works(client_db):
+    insert_jobs([SeriesJobs(
+        HidroTable="Chuvas", StationID=1,
+        FromDate=datetime(2020, 6, 1), ToDate=datetime(2021, 1, 1),
+        Status=JobStatus.PENDING.value,
+    )])
+    session = client_db.get_session()
+    try:
+        session.query(SeriesJobs).filter(SeriesJobs.StationID == 1).delete()
+        session.commit()
+        assert session.query(SeriesJobs).count() == 0
+    finally:
+        session.close()
 
 
 def test_create_job_filters_restricts_to_requested_date_window(client_db):

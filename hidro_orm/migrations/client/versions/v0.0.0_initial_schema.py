@@ -34,6 +34,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
+from hidrocli.models.client import MAX_SERIES_DAYS
+
 
 # revision identifiers, used by Alembic.
 revision: str = 'v0.0.0'
@@ -66,7 +68,12 @@ def upgrade() -> None:
     sa.Column('ID', sa.Integer(), autoincrement=True, nullable=False),
     sa.Column('HidroTable', sa.String(), nullable=False),
     sa.Column('Status', sa.SmallInteger(), nullable=False),
-    sa.PrimaryKeyConstraint('ID')
+    sa.PrimaryKeyConstraint('ID'),
+    sa.CheckConstraint(
+        f"julianday(ToDate) - julianday(FromDate) "
+        f"BETWEEN 0 AND {MAX_SERIES_DAYS}",
+        name='ck_series_jobs_window',
+    )
     )
     op.create_table('TelemetryJobs',
     sa.Column('StationID', sa.BigInteger(), nullable=False),
