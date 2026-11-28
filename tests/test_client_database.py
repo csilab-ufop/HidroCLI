@@ -27,8 +27,11 @@ from unittest.mock import patch
 
 from datetime import datetime, timedelta
 
+from hidrocli.config import setup_logger
 from hidrocli.database        import *
 from hidrocli.database.client import *
+
+setup_logger()
 
 @pytest.fixture
 def client_db(tmp_path):
@@ -454,46 +457,48 @@ def test_update_job_mappings_updates_by_primary_key(client_db):
         session.close()
 
 
-def test_reset_series_job_dates_only_updates_stale(client_db):
-    yesterday = (datetime.now() - timedelta(days=1)).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-    insert_jobs([
-        SeriesJobs(
-            HidroTable="Chuvas", StationID=1,
-            FromDate=datetime(2020, 6, 1), ToDate=datetime(2021, 1, 1),
-            Status=5, Retries=2,
-        ),
-        SeriesJobs(
-            HidroTable="Chuvas", StationID=2,
-            FromDate=datetime.now(), ToDate=datetime.now() + timedelta(days=1),
-            Status=5, Retries=0,
-        ),
-        SeriesJobs(
-            HidroTable="Chuvas", StationID=3,
-            FromDate=datetime(2020, 6, 1), ToDate=datetime(2021, 1, 1),
-            Status=4, Retries=0,
-        ),
-    ])
+def test_update_series_job_reconciles_stale_window_within_one_year(
+        client_db, monkeypatch):
+    """A stale short window must not be stretched past the API limit."""
 
-    updated = reset_series_job_dates(
-        "Chuvas", [1, 2, 3], yesterday, chunk_size=2
-    )
+    import hidrocli.jobs.runner as runner
 
-    assert updated == 1
+    insert_jobs([SeriesJobs(
+        HidroTable="Chuvas", StationID=838020,
+        FromDate=datetime(1911, 5, 1), ToDate=datetime(1911, 5, 1),
+        Status=JobStatus.PENDING.value, Retries=0,
+    )])
+
+    rows = [(
+        838020,
+        datetime(2019, 6, 1), datetime(2100, 1, 1),
+        datetime(1911, 5, 1), datetime(1911, 5, 1),
+    )]
+
+    with patch.object(runner, "get_period") as get_period:
+        get_period.return_value.scalars.return_value.all.return_value = [838020]
+        get_period.return_value.all.return_value = rows
+        monkeypatch.setattr(
+            runner, "_yesterday", lambda: datetime(2026, 11, 27)
+        )
+        runner.update_series_job(runner.JobConfig.Series.RAIN)
+
     session = client_db.get_session()
     try:
-        jobs = {
-            job.StationID: job
-            for job in session.query(SeriesJobs).all()
-        }
-        assert jobs[1].Status == 1
-        assert jobs[1].ToDate == yesterday
-        assert jobs[1].Retries == 2
-        assert jobs[2].Status == 5
-        assert jobs[3].Status == 4
+        jobs = session.query(SeriesJobs).all()
     finally:
         session.close()
+
+    assert jobs
+    assert all(
+        (job.ToDate - job.FromDate).days <= 366
+        for job in jobs
+    )
+    assert any(
+        job.FromDate == datetime(1911, 5, 1)
+        and job.ToDate == datetime(1911, 5, 1)
+        for job in jobs
+    )
 
 
 def test_create_job_filters_restricts_to_requested_date_window(client_db):

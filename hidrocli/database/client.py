@@ -294,18 +294,6 @@ def insert_jobs(jobs: List[HidroJob]) -> None:
     client_session.close()
 
 
-def make_series_job(station_id, from_date, to_date, status, hidro_table):
-    """Build a series job instance for a station/time window."""
-
-    return SeriesJobs(
-        StationID  = station_id,
-        FromDate   = from_date,
-        ToDate     = to_date,
-        Status     = status,
-        HidroTable = hidro_table,
-    )
-
-
 def update_jobs(jobs: List[HidroJob], job_name: str) -> None:
     """ Updates a list of Jobs. """
 
@@ -429,33 +417,4 @@ def update_job_mappings(job_name: str, mappings: List[dict]) -> None:
         client_session.close()
 
 
-def reset_series_job_dates(job_name: str, station_ids, to_date,
-                           chunk_size: int = 1000) -> int:
-    """Reset stale yearly series jobs to ``to_date`` with ORM bulk updates."""
 
-    station_ids = list(station_ids)
-    if not station_ids:
-        return 0
-
-    updated    = 0
-    chunk_size = max(1, chunk_size)
-
-    for start in range(0, len(station_ids), chunk_size):
-        chunk          = station_ids[start:start + chunk_size]
-        client_session = CLIENT_DB.get_session()
-        try:
-            updated += client_session.query(SeriesJobs).filter(
-                SeriesJobs.HidroTable == job_name,
-                SeriesJobs.StationID.in_(chunk),
-                SeriesJobs.Status != JobStatus.CORRUPTED.value,
-                SeriesJobs.ToDate < to_date,
-                (func.julianday(SeriesJobs.ToDate)
-                 - func.julianday(SeriesJobs.FromDate)) < 365,
-            ).update({
-                SeriesJobs.Status: JobStatus.PENDING.value,
-                SeriesJobs.ToDate: to_date,
-            }, synchronize_session=False)
-            client_session.commit()
-        finally:
-            client_session.close()
-    return updated

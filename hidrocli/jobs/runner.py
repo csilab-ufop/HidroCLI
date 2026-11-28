@@ -40,21 +40,20 @@ from typing      import List, NamedTuple, Optional
 
 from hidrocli.database import (
     HidroJob, SeriesJobs, TelemetryJobs, Token, JobStatus, BaseTables,
-    SeriesTables, TelemetryTables,
+    SeriesTables, TelemetryTables, get_station_periods,
 )
 
 from hidrocli.database.client import (
     add_token, count_client, count_job, count_job_by_status,
     create_job_filters, get_credentials, get_job_model, get_station_ids,
     get_telemetry_job_bounds, get_telemetry_job_keys, get_token_model,
-    insert_jobs, insert_jobs_bulk, iter_jobs, make_series_job,
-    reset_series_job_dates, update_job_mappings, update_jobs, update_token,
-    upsert_job_records,
+    insert_jobs, insert_jobs_bulk, iter_jobs,
+    update_job_mappings, update_jobs, update_token, upsert_job_records,
 )
 from hidrocli.database.hidro import (
     get_period, get_qual_agua_ids, get_registro_ids, get_states,
     get_telemetry_stations, insert_hidro, make_vertical_cross_section,
-    normalize_items, upsert_items,
+    normalize_items, normalize_periods, upsert_items,
 )
 
 from requests.exceptions import HTTPError, RequestException, Timeout
@@ -300,11 +299,11 @@ def _bar_stats(bar, label: str, unit: str, created=None, updated=None,
     return f"{label} {n}/{total} [" + ", ".join(fields) + "]"
 
 
-def _set_plan_stats(bar, stats) -> None:
+def _set_plan_stats(bar, stats, label="Windows", unit="window") -> None:
     """Refresh a planning bar with cumulative created/updated counts."""
 
     bar.set_postfix_str(_bar_stats(
-        bar, "Stations", "station",
+        bar, label, unit,
         created=stats["created"], updated=stats["updated"],
     ), refresh=True)
 
@@ -517,12 +516,12 @@ def create_telemetry_jobs(stations, job_config, today=None) -> None:
         if len(batch) >= chunk_size:
             flush()
         bar.update(1)
-        _set_plan_stats(bar, stats)
+        _set_plan_stats(bar, stats, "Stations", "station")
 
     if batch:
         flush()
 
-    _set_plan_stats(bar, stats)
+    _set_plan_stats(bar, stats, "Stations", "station")
     bar.close()
 
     _announce(
@@ -682,41 +681,73 @@ def check_base_job(job_config: JobConfig.Base) -> None:
             _announce(f"No pending jobs for {job_config}.", idle=True)
 
 
+def _station_periods(job_config: JobConfig, station_ids=None):
+    """Return ``(station, start, end)`` windows for the requested stations.
+
+    Each station row carries one ``(start, end)`` pair per observation period
+    (for example pluviometer and rain recorder). Intervals are normalized so
+    overlapping periods merge and reversed or future periods are dropped.
+    """
+
+    selected         = set(station_ids) if station_ids else None
+    period_pairs     = get_station_periods(job_config)
+    period_data      = []
+    for data in get_period(job_config).all():
+        station = data[0]
+        if selected is not None and station not in selected:
+            continue
+
+        pairs = []
+        for index in range(len(period_pairs)):
+            raw_start = data[1 + 2 * index]
+            raw_end   = data[2 + 2 * index]
+            if raw_start is None:
+                continue
+            pairs.append((
+                _as_datetime(raw_start, CONFIG.INITIAL_DATE),
+                _as_datetime(raw_end, CONFIG.FINAL_DATE),
+            ))
+
+        intervals, invalid = normalize_periods(pairs)
+        for start, end in invalid:
+            logger.trace(
+                f"Invalid period {start}..{end} for station {station} "
+                f"in {job_config}"
+            )
+        period_data.extend((station, start, end) for start, end in intervals)
+    return period_data
+
+
 def check_series_job(job_config: JobConfig) -> None:
     """Checks an JobConfig.
     Create missing station jobs and start pending jobs requisition.
     """
 
     selected    = set(CONFIG.STATIONS)
-    period_data = []
-    for data in get_period(job_config).all():
-        if selected and data[0] not in selected:
-            continue
-        start = _as_datetime(data[1], CONFIG.INITIAL_DATE)
-        end   = _as_datetime(data[2], CONFIG.FINAL_DATE)
-        period_data.append((data[0], start, end))
+    period_data = _station_periods(job_config, CONFIG.STATIONS)
 
     if selected:
-        missing_stations = selected - {data[0] for data in period_data}
-        if missing_stations:
+        no_period_stations = selected - {station for station, _, _ in period_data}
+        if no_period_stations:
             logger.warning(
-                f"No period data for stations {sorted(missing_stations)} "
+                f"No period data for stations {sorted(no_period_stations)} "
                 f"in {job_config}."
             )
 
     existing = get_station_ids(job_config, CONFIG.STATIONS)
-    missing  = [data for data in period_data if data[0] not in existing]
+    missing = [data for data in period_data if data[0] not in existing]
+    missing_stations = {data[0] for data in missing}
     reconcile = []
     if CONFIG.INITIAL_DATE is not None or CONFIG.FINAL_DATE is not None:
         reconcile = [data for data in period_data if data[0] in existing]
 
-    planning = missing + reconcile
-    if planning:
+    if missing or reconcile:
         stats = {"created": 0, "updated": 0}
-        bar   = _make_progress_bar(len(planning), "Check")
+        bar   = _make_progress_bar(len(missing) + len(reconcile), "Check")
         if missing:
             _announce(
-                f"Creating jobs from {len(missing)} stations for {job_config}"
+                f"Creating jobs from {len(missing_stations)} stations "
+                f"for {job_config}"
             )
             create_series_jobs(missing, job_config, bar=bar, stats=stats)
         if reconcile:
@@ -726,8 +757,10 @@ def check_series_job(job_config: JobConfig) -> None:
         _set_plan_stats(bar, stats)
         bar.close()
 
-    if CONFIG.FINAL_DATE is None:
-        update_series_job(job_config)
+    # Created stations already reach yesterday; reconcile only pre-existing
+    # ones. The reconcile branch above covers them when dates are overridden.
+    if CONFIG.FINAL_DATE is None and not reconcile:
+        update_series_job(job_config, existing)
     trigger_jobs(job_config, SERIES_RETRY_DEPTH)
 
 
@@ -836,17 +869,18 @@ def process_period(station_code, start_date, end_date, job_config):
 
     start_date = _as_datetime(start_date)
     end_date   = _as_datetime(end_date)
-    if end_date is None:
-        end_date = _yesterday()
+    cutoff     = _yesterday()
+    if end_date is None or end_date > cutoff:
+        end_date = cutoff
 
     if start_date is None or start_date > end_date:
-        logger.verbose(f"Bigger start date {start_date} than end date {end_date} for station {station_code}")
-        return [make_series_job(
-            station_code, start_date, end_date,
-            JobConfig.Status.CORRUPTED.value, job_config,
-        )]
+        logger.trace(
+            f"Invalid period {start_date}..{end_date} for station "
+            f"{station_code}"
+        )
+        return []
 
-    jobs         = []
+    windows      = []
     current_year = start_date
     while current_year < end_date:
         try:
@@ -855,17 +889,21 @@ def process_period(station_code, start_date, end_date, job_config):
             next_year = current_year.replace(year=current_year.year + 1, day=28)
         if next_year > end_date:
             next_year = end_date
-        jobs.append(make_series_job(
-            station_code, current_year, next_year,
-            JobConfig.Status.PENDING.value, job_config,
-        ))
+        windows.append((current_year, next_year))
         current_year = next_year
-    if not jobs:
-        jobs.append(make_series_job(
-            station_code, start_date, end_date,
-            JobConfig.Status.PENDING.value, job_config,
-        ))
-    return jobs
+    if not windows:
+        windows.append((start_date, end_date))
+
+    return [
+        SeriesJobs(
+            StationID  = station_code,
+            FromDate   = start,
+            ToDate     = end,
+            Status     = JobConfig.Status.PENDING.value,
+            HidroTable = job_config,
+        )
+        for start, end in windows
+    ]
 
 
 def _reconcile_jobs(jobs, desired_jobs):
@@ -927,10 +965,11 @@ def update_series_job_windows(job_config: JobConfig, stations_data,
         bar = _make_progress_bar(len(stations_data), "Check")
 
     for station_chunk in _chunked(stations_data, chunk_size):
-        desired = {
-            station: process_period(station, from_date, to_date, job_config)
-            for station, from_date, to_date in station_chunk
-        }
+        desired = {}
+        for station, from_date, to_date in station_chunk:
+            desired.setdefault(station, []).extend(
+                process_period(station, from_date, to_date, job_config)
+            )
         filters = create_job_filters(
             job_config, [], False, stations=list(desired)
         )
@@ -971,16 +1010,33 @@ def update_series_job_windows(job_config: JobConfig, stations_data,
     return updated, inserted
 
 
-def update_series_job(job_config: JobConfig) -> None:
-    selected    = set(CONFIG.STATIONS)
-    station_ids = [
+def update_series_job(job_config: JobConfig, station_ids=None) -> None:
+    """Reconcile open stations so their windows reach yesterday.
+
+    Reconciliation goes through :func:`update_series_job_windows`, which
+    splits the remaining time into yearly windows instead of extending one
+    window past the API limit. Stations whose periods are all closed are left
+    untouched. When ``station_ids`` is given, only those stations are
+    reconciled; the caller uses this to skip stations it just created.
+    """
+
+    selected = set(CONFIG.STATIONS)
+    allowed  = set(station_ids) if station_ids is not None else None
+    if allowed is not None and not allowed:
+        return
+
+    active = [
         code for code in
         get_period(job_config, only_code=True, with_null_end_date=True).scalars().all()
-        if not selected or code in selected
+        if (not selected or code in selected)
+        and (allowed is None or code in allowed)
     ]
-    yesterday   = _yesterday()
-    updated     = reset_series_job_dates(job_config, station_ids, yesterday, _batch_size())
-    logger.trace(f"Updated {updated} stale jobs for {job_config}")
+    if not active:
+        return
+
+    stations_data = _station_periods(job_config, active)
+    if stations_data:
+        update_series_job_windows(job_config, stations_data)
 
 
 write_queue: Queue[QueueData] = Queue(maxsize=1000)

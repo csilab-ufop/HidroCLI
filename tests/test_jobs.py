@@ -57,6 +57,11 @@ def _http_error(status, body=None):
     return hidrocli.jobs.runner.HTTPError(f"{status}", response=response)
 
 
+def _rain_period_row(station, start, end):
+    """Build a get_period row for Rain with only RegistradorChuva set."""
+    return (station, None, None, start, end)
+
+
 SQL_GRAMMAR_BODY = {
     "status":  "EXPECTATION_FAILED",
     "code":    417,
@@ -109,44 +114,38 @@ def test_check_base_job(mock_count_jobs, mock_insert_jobs, mock_trigger_job, job
     mock_trigger_job.assert_called_once()
 
 
-CORRUPTED_DATES_PARAMS = [
-    (3154001, "2911-12-01 00:00:00", "2026-07-01 00:00:00", 4),
-    (1048002, "1996-12-01 00:00:00", "1977-11-01 00:00:00", 4),
-    (1740000, "2009-01-02 00:00:00", "2009-01-01 00:00:00", 4),
-    (849001,  "1996-12-01 00:00:00", "1985-03-01 00:00:00", 4),
-    (650000,  "1996-12-01 00:00:00", "1982-01-01 00:00:00", 4),
-    (1748006, "1980-09-01 00:00:00", "1980-01-01 00:00:00", 4),
-    (1036042, "1982-09-01 00:00:00", "1973-01-01 00:00:00", 4),
-    (338025,  "1977-03-01 00:00:00", "1931-02-01 00:00:00", 4),
-    (2652043, "1989-07-01 00:00:00", "1987-08-01 00:00:00", 4),
-    (2950036, "1966-01-02 00:00:00", "1966-01-01 00:00:00", 4),
-    (2056005, "2018-01-02 00:00:00", "2018-01-01 00:00:00", 4),
+INVALID_DATES_PARAMS = [
+    (3154001, "2911-12-01 00:00:00", "2026-07-01 00:00:00"),
+    (1048002, "1996-12-01 00:00:00", "1977-11-01 00:00:00"),
+    (1740000, "2009-01-02 00:00:00", "2009-01-01 00:00:00"),
+    (849001,  "1996-12-01 00:00:00", "1985-03-01 00:00:00"),
+    (650000,  "1996-12-01 00:00:00", "1982-01-01 00:00:00"),
+    (1748006, "1980-09-01 00:00:00", "1980-01-01 00:00:00"),
+    (1036042, "1982-09-01 00:00:00", "1973-01-01 00:00:00"),
+    (338025,  "1977-03-01 00:00:00", "1931-02-01 00:00:00"),
+    (2652043, "1989-07-01 00:00:00", "1987-08-01 00:00:00"),
+    (2950036, "1966-01-02 00:00:00", "1966-01-01 00:00:00"),
+    (2056005, "2018-01-02 00:00:00", "2018-01-01 00:00:00"),
 ]
 
-@pytest.mark.parametrize("station_code, start_date, end_date, expected_status", CORRUPTED_DATES_PARAMS)
-def test_process_period_returns_corrupted_for_invalid_dates(station_code, start_date, end_date, expected_status):
-    """Test that process_period returns CORRUPTED status when FromDate > ToDate."""
+@pytest.mark.parametrize("station_code, start_date, end_date", INVALID_DATES_PARAMS)
+def test_process_period_returns_no_job_for_invalid_dates(station_code, start_date, end_date):
+    """Invalid planning dates must not create a CORRUPTED job."""
 
     from hidrocli.jobs.runner import JobConfig, process_period
     result = process_period(station_code, start_date, end_date, JobConfig.Series.RAIN)
 
-    assert len(result) == 1, f"Expected 1 job, got {len(result)}"
-    assert result[0].Status == expected_status, \
-        f"Expected status {expected_status}, got {result[0].Status}"
-    assert result[0].StationID == station_code
-    assert result[0].FromDate  == datetime.strptime(start_date, "%Y-%m-%d %H:%M:%S")
-    assert result[0].ToDate    == datetime.strptime(end_date, "%Y-%m-%d %H:%M:%S")
+    assert result == []
 
 
-def test_process_period_returns_corrupted_for_future_date():
-    """Test that future start date returns CORRUPTED."""
+def test_process_period_returns_no_job_for_future_date():
+    """A future start date must not create a CORRUPTED job."""
 
     from hidrocli.jobs.runner import JobConfig, process_period
     future_date = (datetime.today() + timedelta(days=365)).strftime("%Y-%m-%d %H:%M:%S")
-    result = hidrocli.jobs.runner.process_period(123456, future_date, "2020-01-01 00:00:00", JobConfig.Series.RAIN)
+    result = process_period(123456, future_date, "2020-01-01 00:00:00", JobConfig.Series.RAIN)
 
-    assert len(result) == 1
-    assert result[0].Status == 4
+    assert result == []
 
 
 @pytest.mark.parametrize("start_date, end_date", [
@@ -636,8 +635,8 @@ def test_check_series_job_unifies_created_and_updated_counts(
         mock_period, mock_station_ids, mock_create, mock_update_windows,
         mock_update, mock_trigger, monkeypatch):
     mock_period.return_value.all.return_value = [
-        (1, datetime(2000, 1, 1), datetime(2010, 1, 1)),
-        (2, datetime(2001, 1, 1), datetime(2011, 1, 1)),
+        _rain_period_row(1, datetime(2000, 1, 1), datetime(2010, 1, 1)),
+        _rain_period_row(2, datetime(2001, 1, 1), datetime(2011, 1, 1)),
     ]
     _set_config(
         monkeypatch,
@@ -1133,36 +1132,219 @@ def test_validate_cross_section_allows_missing_ana_id():
     assert job.Retries == 0
 
 
-@patch('hidrocli.jobs.runner.reset_series_job_dates', return_value=3)
+@pytest.mark.parametrize("station_ids, expected", [
+    (None, [
+        (1, datetime(1950, 1, 1), datetime(1960, 1, 1)),
+        (1, datetime(1980, 1, 1), datetime(1990, 1, 1)),
+        (2, datetime(2000, 1, 1), datetime(2001, 1, 1)),
+    ]),
+    ({2}, [(2, datetime(2000, 1, 1), datetime(2001, 1, 1))]),
+])
+@patch('hidrocli.jobs.runner.update_series_job_windows')
 @patch('hidrocli.jobs.runner.get_period')
-def test_update_series_job_uses_bulk_reset(mock_period, mock_reset,
-                                           monkeypatch):
+def test_update_series_job_filters_stations(
+        mock_period, mock_windows, station_ids, expected, monkeypatch):
     mock_period.return_value.scalars.return_value.all.return_value = [1, 2, 3]
+    mock_period.return_value.all.return_value = [
+        (1, datetime(1950, 1, 1), datetime(1960, 1, 1),
+            datetime(1980, 1, 1), datetime(1990, 1, 1)),
+        (2, datetime(2000, 1, 1), datetime(2001, 1, 1), None, None),
+    ]
     _set_config(monkeypatch, BATCH_SIZE=500)
 
     hidrocli.jobs.runner.update_series_job(
-        hidrocli.jobs.runner.JobConfig.Series.RAIN
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, station_ids
     )
 
-    mock_reset.assert_called_once()
-    args = mock_reset.call_args.args
-    assert args[0] == hidrocli.jobs.runner.JobConfig.Series.RAIN
-    assert args[1] == [1, 2, 3]
-    assert args[3] == 500
+    mock_windows.assert_called_once()
+    assert mock_windows.call_args.args[0] == \
+        hidrocli.jobs.runner.JobConfig.Series.RAIN
+    assert mock_windows.call_args.args[1] == expected
 
 
-@patch('hidrocli.jobs.runner.reset_series_job_dates', return_value=0)
+@patch('hidrocli.jobs.runner.update_series_job_windows')
 @patch('hidrocli.jobs.runner.get_period')
-def test_update_series_job_scopes_selected_stations(mock_period, mock_reset,
-                                                    monkeypatch):
+def test_update_series_job_scopes_selected_stations(
+        mock_period, mock_windows, monkeypatch):
     mock_period.return_value.scalars.return_value.all.return_value = [1, 2, 3]
+    mock_period.return_value.all.return_value = [
+        (2, datetime(2000, 1, 1), datetime(2001, 1, 1), None, None),
+    ]
     _set_config(monkeypatch, STATIONS=[2, 4])
 
     hidrocli.jobs.runner.update_series_job(
         hidrocli.jobs.runner.JobConfig.Series.RAIN
     )
 
-    assert mock_reset.call_args.args[1] == [2]
+    assert mock_windows.call_args.args[1] == [
+        (2, datetime(2000, 1, 1), datetime(2001, 1, 1)),
+    ]
+
+
+@patch('hidrocli.jobs.runner.update_series_job_windows')
+@patch('hidrocli.jobs.runner.get_period')
+def test_update_series_job_skips_without_stations(
+        mock_period, mock_windows, monkeypatch):
+    _set_config(monkeypatch, STATIONS=[])
+
+    hidrocli.jobs.runner.update_series_job(
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, set()
+    )
+
+    mock_period.assert_not_called()
+    mock_windows.assert_not_called()
+
+
+@pytest.mark.parametrize("start, end", [
+    (datetime(1911, 5, 1),  datetime(2026, 11, 26)),
+    (datetime(2024, 2, 29), datetime(2030, 1, 1)),
+    (datetime(2026, 11, 26), datetime(2026, 11, 26)),
+    (datetime(2019, 6, 1),  datetime(2100, 1, 1)),
+])
+def test_process_period_never_exceeds_one_year(monkeypatch, start, end):
+    """Every generated window stays within the ANA 366-day limit."""
+
+    import hidrocli.jobs.runner as runner
+
+    monkeypatch.setattr(runner, "_yesterday", lambda: datetime(2026, 11, 27))
+    jobs = runner.process_period(1, start, end, runner.JobConfig.Series.RAIN)
+
+    assert jobs
+    assert all(
+        (job.ToDate - job.FromDate).days <= 366
+        for job in jobs
+    )
+    for previous, current in zip(jobs, jobs[1:]):
+        assert previous.ToDate == current.FromDate
+    assert jobs[0].FromDate == start
+    assert jobs[-1].ToDate == min(end, datetime(2026, 11, 27))
+
+
+
+
+
+def test_check_series_job_plans_both_rain_periods(monkeypatch):
+    """A missing station with two disjoint rain periods gets two job ranges."""
+
+    import hidrocli.jobs.runner as runner
+
+    rows = [(
+        1,
+        datetime(1950, 1, 1), datetime(1960, 1, 1),
+        datetime(1980, 1, 1), datetime(1990, 1, 1),
+    )]
+
+    with patch.object(runner, "get_period") as get_period, \
+         patch.object(runner, "get_station_ids", return_value=set()), \
+         patch.object(runner, "create_series_jobs") as create_jobs, \
+         patch.object(runner, "update_series_job"), \
+         patch.object(runner, "trigger_jobs"):
+        get_period.return_value.all.return_value = rows
+        _set_config(monkeypatch, STATIONS=[])
+        runner.check_series_job(runner.JobConfig.Series.RAIN)
+
+    assert create_jobs.call_args.args[0] == [
+        (1, datetime(1950, 1, 1), datetime(1960, 1, 1)),
+        (1, datetime(1980, 1, 1), datetime(1990, 1, 1)),
+    ]
+
+
+def test_check_series_job_merges_overlapping_rain_periods(monkeypatch):
+    """Overlapping rain periods produce one merged job range."""
+
+    import hidrocli.jobs.runner as runner
+
+    rows = [(
+        1,
+        datetime(2000, 1, 1), datetime(2010, 1, 1),
+        datetime(2005, 1, 1), datetime(2015, 1, 1),
+    )]
+
+    with patch.object(runner, "get_period") as get_period, \
+         patch.object(runner, "get_station_ids", return_value=set()), \
+         patch.object(runner, "create_series_jobs") as create_jobs, \
+         patch.object(runner, "update_series_job"), \
+         patch.object(runner, "trigger_jobs"):
+        get_period.return_value.all.return_value = rows
+        _set_config(monkeypatch, STATIONS=[])
+        runner.check_series_job(runner.JobConfig.Series.RAIN)
+
+    assert create_jobs.call_args.args[0] == [
+        (1, datetime(2000, 1, 1), datetime(2015, 1, 1)),
+    ]
+
+
+def test_check_series_job_uses_valid_alternate_period(monkeypatch):
+    """A reversed current period does not hide a valid alternate period."""
+
+    import hidrocli.jobs.runner as runner
+
+    rows = [(
+        1,
+        datetime(2020, 1, 1), datetime(2019, 1, 1),
+        datetime(1980, 1, 1), datetime(1990, 1, 1),
+    )]
+
+    with patch.object(runner, "get_period") as get_period, \
+         patch.object(runner, "get_station_ids", return_value=set()), \
+         patch.object(runner, "create_series_jobs") as create_jobs, \
+         patch.object(runner, "update_series_job"), \
+         patch.object(runner, "trigger_jobs"):
+        get_period.return_value.all.return_value = rows
+        _set_config(monkeypatch, STATIONS=[])
+        runner.check_series_job(runner.JobConfig.Series.RAIN)
+
+    assert create_jobs.call_args.args[0] == [
+        (1, datetime(1980, 1, 1), datetime(1990, 1, 1)),
+    ]
+
+
+def test_check_series_job_creates_no_jobs_for_invalid_periods(monkeypatch):
+    """Two invalid periods create no row and no job creation call."""
+
+    import hidrocli.jobs.runner as runner
+
+    rows = [(
+        1,
+        datetime(2020, 1, 1), datetime(2019, 1, 1),
+        datetime(2010, 1, 1), datetime(2009, 1, 1),
+    )]
+
+    with patch.object(runner, "get_period") as get_period, \
+         patch.object(runner, "get_station_ids", return_value=set()), \
+         patch.object(runner, "create_series_jobs") as create_jobs, \
+         patch.object(runner, "update_series_job"), \
+         patch.object(runner, "trigger_jobs"):
+        get_period.return_value.all.return_value = rows
+        _set_config(monkeypatch, STATIONS=[])
+        runner.check_series_job(runner.JobConfig.Series.RAIN)
+
+    create_jobs.assert_not_called()
+
+
+def test_update_series_job_windows_groups_multiple_intervals(monkeypatch):
+    """Two intervals for one station become one combined desired list."""
+
+    import hidrocli.jobs.runner as runner
+
+    _set_config(monkeypatch, BATCH_SIZE=100)
+    with patch.object(runner, "iter_jobs", return_value=[]), \
+         patch.object(runner, "update_job_mappings") as update_jobs, \
+         patch.object(runner, "insert_jobs_bulk") as insert_jobs:
+        runner.update_series_job_windows(
+            runner.JobConfig.Series.RAIN,
+            [
+                (10, datetime(2020, 1, 1), datetime(2021, 1, 1)),
+                (10, datetime(2025, 1, 1), datetime(2026, 1, 1)),
+            ],
+        )
+
+    update_jobs.assert_not_called()
+    inserted = insert_jobs.call_args.args[0]
+    assert [(job.FromDate, job.ToDate) for job in inserted] == [
+        (datetime(2020, 1, 1), datetime(2021, 1, 1)),
+        (datetime(2025, 1, 1), datetime(2026, 1, 1)),
+    ]
 
 
 @patch('hidrocli.jobs.runner.update_series_job')
@@ -1179,9 +1361,9 @@ def test_check_series_job_creates_only_missing_stations(
         mock_period, mock_station_ids, mock_create, mock_trigger,
         mock_count, mock_update, monkeypatch, stations):
     mock_period.return_value.all.return_value = [
-        (1, "start", "end"),
-        (2, "start", "end"),
-        (3, "start", "end"),
+        _rain_period_row(1, datetime(2000, 1, 1), datetime(2010, 1, 1)),
+        _rain_period_row(2, datetime(2000, 1, 1), datetime(2010, 1, 1)),
+        _rain_period_row(3, datetime(2000, 1, 1), datetime(2010, 1, 1)),
     ]
     mock_station_ids.return_value = {1, 3}
     _set_config(monkeypatch, STATIONS=stations)
@@ -1207,7 +1389,9 @@ def test_check_series_job_creates_only_missing_stations(
 def test_check_series_job_warns_for_unknown_station(
         mock_period, mock_station_ids, mock_create, mock_count,
         mock_update, monkeypatch, caplog):
-    mock_period.return_value.all.return_value = [(1, "start", "end")]
+    mock_period.return_value.all.return_value = [
+        _rain_period_row(1, datetime(2000, 1, 1), datetime(2010, 1, 1))
+    ]
     _set_config(monkeypatch, STATIONS=[1, 99])
 
     hidrocli.jobs.runner.check_series_job(
@@ -1254,6 +1438,20 @@ def test_trigger_jobs_stops_at_retry_depth(mock_count, mock_trigger,
 
     assert mock_trigger.call_count == 1 + hidrocli.jobs.runner.SERIES_RETRY_DEPTH
     assert "remain pending/failed after" in caplog.text
+
+
+def test_process_period_caps_future_end():
+    future = datetime.now() + timedelta(days=365)
+    jobs = hidrocli.jobs.runner.process_period(
+        1,
+        datetime(2024, 1, 1),
+        future,
+        hidrocli.jobs.runner.JobConfig.Series.RAIN,
+    )
+
+    assert jobs
+    assert all(job.ToDate <= datetime.now() for job in jobs)
+    assert jobs[-1].ToDate < future
 
 
 def test_process_period_creates_yearly_windows():
@@ -1383,8 +1581,8 @@ def test_check_series_job_applies_date_overrides(
         mock_period, mock_station_ids, mock_create, mock_update_windows,
         mock_update, mock_trigger, monkeypatch):
     mock_period.return_value.all.return_value = [
-        (1, datetime(2000, 1, 1), datetime(2010, 1, 1)),
-        (2, datetime(2001, 1, 1), datetime(2011, 1, 1)),
+        _rain_period_row(1, datetime(2000, 1, 1), datetime(2010, 1, 1)),
+        _rain_period_row(2, datetime(2001, 1, 1), datetime(2011, 1, 1)),
     ]
     _set_config(
         monkeypatch,
@@ -1421,7 +1619,7 @@ def test_check_series_job_keeps_stale_reset_without_final_date(
         mock_period, mock_station_ids, mock_create, mock_update_windows,
         mock_update, mock_trigger, monkeypatch):
     mock_period.return_value.all.return_value = [
-        (1, datetime(2000, 1, 1), datetime(2010, 1, 1)),
+        _rain_period_row(1, datetime(2000, 1, 1), datetime(2010, 1, 1)),
     ]
     _set_config(
         monkeypatch,
@@ -1433,7 +1631,33 @@ def test_check_series_job_keeps_stale_reset_without_final_date(
     )
 
     mock_update.assert_called_once_with(
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, set()
+    )
+
+
+@patch('hidrocli.jobs.runner.trigger_jobs')
+@patch('hidrocli.jobs.runner.update_series_job')
+@patch('hidrocli.jobs.runner.update_series_job_windows')
+@patch('hidrocli.jobs.runner.create_series_jobs')
+@patch('hidrocli.jobs.runner.get_station_ids', return_value={2})
+@patch('hidrocli.jobs.runner.get_period')
+def test_check_series_job_reconciles_only_existing_stations(
+        mock_period, mock_station_ids, mock_create, mock_update_windows,
+        mock_update, mock_trigger, monkeypatch):
+    mock_period.return_value.all.return_value = [
+        _rain_period_row(1, datetime(2000, 1, 1), datetime(2010, 1, 1)),
+        _rain_period_row(2, datetime(2001, 1, 1), datetime(2011, 1, 1)),
+    ]
+    _set_config(monkeypatch, STATIONS=[], FINAL_DATE=None)
+
+    hidrocli.jobs.runner.check_series_job(
         hidrocli.jobs.runner.JobConfig.Series.RAIN
+    )
+
+    mock_create.assert_called_once()
+    assert [row[0] for row in mock_create.call_args.args[0]] == [1]
+    mock_update.assert_called_once_with(
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, {2}
     )
 
 
