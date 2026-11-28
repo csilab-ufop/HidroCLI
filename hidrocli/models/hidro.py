@@ -426,7 +426,7 @@ class Rain(HidroBaseModel):
 
     __table_args__ = (
         UniqueConstraint('EstacaoCodigo', 'Data', name='uq_rain'),
-        {"info": {"station_period": ('PeriodoRegistradorChuvaInicio', 'PeriodoRegistradorChuvaFim')}},
+        {"info": {"station_periods": (('PeriodoPluviometroInicio', 'PeriodoPluviometroFim'), ('PeriodoRegistradorChuvaInicio', 'PeriodoRegistradorChuvaFim'))}},
     )
 
     Data                 = Column(DateTime, info={"ana": "Data_Hora_Dado"})
@@ -522,7 +522,7 @@ class DischargeMeasurement(HidroBaseModel):
             'Vazao', 'VelMedia',
             name='uq_discharge_summary_all_cols'
         ),
-        {"info": {"station_period": ('PeriodoDescLiquidaInicio', 'PeriodoDescLiquidaFim')}},
+        {"info": {"station_periods": (('PeriodoDescLiquidaInicio', 'PeriodoDescLiquidaFim'),)}},
     )
 
     AreaMolhada       = Column(Float, info={"ana": "Area_Molhada (m2)"})
@@ -564,7 +564,7 @@ class Sediments(HidroBaseModel):
     __tablename__ = 'Sedimentos'
     __table_args__ = (
         UniqueConstraint('EstacaoCodigo', 'Data', name='uq_sediments'),
-        {"info": {"station_period": ('PeriodoSedimentosInicio', 'PeriodoSedimentosFim')}},
+        {"info": {"station_periods": (('PeriodoSedimentosInicio', 'PeriodoSedimentosFim'),)}},
     )
 
     AreaMolhada                = Column(Float, info={"ana": "Area_Molhada"})
@@ -637,7 +637,7 @@ class Stage(HidroBaseModel):
     __tablename__ = 'Cotas'
     __table_args__ = (
         UniqueConstraint('EstacaoCodigo', 'Data', name='uq_stage'),
-        {"info": {"station_period": ('PeriodoRegistradorNivelInicio', 'PeriodoRegistradorNivelFim')}},
+        {"info": {"station_periods": (('PeriodoEscalaInicio', 'PeriodoEscalaFim'), ('PeriodoRegistradorNivelInicio', 'PeriodoRegistradorNivelFim'))}},
     )
 
     Data              = Column(DateTime, info={"ana": "Data_Hora_Dado"})
@@ -734,7 +734,7 @@ class RatingCurve(HidroBaseModel):
             'PeriodoValidadeFim',
             name='uq_discharge_flow'
         ),
-        {"info": {"station_period": ('PeriodoDescLiquidaInicio', 'PeriodoDescLiquidaFim')}},
+        {"info": {"station_periods": (('PeriodoDescLiquidaInicio', 'PeriodoDescLiquidaFim'),)}},
     )
 
     CoefA                 = Column(Float, info={"ana": "Coef_a"})
@@ -824,7 +824,7 @@ class WaterQuality(HidroBaseModel):
             'Data',
             name='uq_qual_agua'
         ),
-        {"info": {"station_period": ('PeriodoQualAguaInicio', 'PeriodoQualAguaFim')}},
+        {"info": {"station_periods": (('PeriodoQualAguaInicio', 'PeriodoQualAguaFim'),)}},
     )
 
     n245T                       = Column(Float, info={"ana": "100_2_4_5_t_mgl"})
@@ -1352,7 +1352,7 @@ class Granulometry(HidroBaseModel):
             'HoraFinal',
             name='uq_granulometry'
         ),
-        {"info": {"station_period": ('PeriodoSedimentosInicio', 'PeriodoSedimentosFim')}},
+        {"info": {"station_periods": (('PeriodoSedimentosInicio', 'PeriodoSedimentosFim'),)}},
     )
 
     EstacaoCodigo             = Column(BigInteger, ForeignKey("Estacao.Codigo"), info={"ana": "codigoestacao"})
@@ -1716,7 +1716,7 @@ class CrossSection(HidroBaseModel):
     __tablename__ = 'PerfilTransversal'
     __table_args__ = (
         UniqueConstraint('ANA_RegistroID', name='uq_cross_section_ana'),
-        {"info": {"station_period": ('PeriodoDescLiquidaInicio', 'PeriodoDescLiquidaFim')}},
+        {"info": {"station_periods": (('PeriodoDescLiquidaInicio', 'PeriodoDescLiquidaFim'),)}},
     )
 
     ANA_RegistroID    = Column(Float, info={"ana": "Registro_ID"})
@@ -1808,7 +1808,7 @@ class FlowRate(HidroBaseModel):
             'Data',
             name='uq_flow_rate'
         ),
-        {"info": {"station_period": ('PeriodoDescLiquidaInicio', 'PeriodoDescLiquidaFim')}},
+        {"info": {"station_periods": (('PeriodoDescLiquidaInicio', 'PeriodoDescLiquidaFim'),)}},
     )
 
     EstacaoCodigo        = Column(BigInteger, ForeignKey("Estacao.Codigo"), info={"ana": "codigoestacao"})

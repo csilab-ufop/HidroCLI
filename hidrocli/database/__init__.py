@@ -158,9 +158,9 @@ def get_verify_keys(name: str) -> dict:
     return {attr: attr for attr in unique_keys(name)}
 
 
-def get_station_period(name: str):
-    """Return the ``(start, end)`` ``Station`` attribute names for a series job."""
-    return get_hidro_model(name).__table__.info.get("station_period")
+def get_station_periods(name: str):
+    """Return the ``(start, end)`` Station attribute pairs for a series job."""
+    return get_hidro_model(name).__table__.info.get("station_periods")
 
 
 def get_field_names(name: str) -> list:

@@ -24,10 +24,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 from typing import List
 
-from sqlalchemy import insert, select
+from sqlalchemy import and_, insert, or_, select
 
 from hidrocli.models.hidro import (
     HidroBase, State, Station, VerticalCrossSection, WaterQuality,
@@ -35,7 +35,7 @@ from hidrocli.models.hidro import (
 
 HIDRO_DB = None
 
-from hidrocli.database import get_hidro_model, get_verify_keys, get_station_period
+from hidrocli.database import get_hidro_model, get_verify_keys, get_station_periods
 
 _DATE_FORMATS = ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%H:%M:%S")
 
@@ -137,10 +137,17 @@ def get_states() -> State:
     return states
 
 
-def get_period(model_name: str, only_code=False, with_null_end_date=False):
-    """ Returns stations with initial and final periods for an given table in Hidro Database. """
+def get_period(model_name: str, only_code=False, with_null_end_date=False,
+               cutoff=None):
+    """ Return stations with initial and final periods for a given table.
 
-    statement = _create_period_statement(model_name, only_code, with_null_end_date)
+    ``with_null_end_date`` includes periods that are open or whose end is after
+    ``cutoff`` (default: now), so future inventory ends are treated as active.
+    """
+
+    statement = _create_period_statement(
+        model_name, only_code, with_null_end_date, cutoff,
+    )
     hidro_session = HIDRO_DB.get_session()
     period_data = hidro_session.execute(statement)
     hidro_session.close()
@@ -171,16 +178,102 @@ def get_telemetry_stations(station_codes=None):
     return rows
 
 
-def _create_period_statement(model_name, only_code: bool, with_null_end_date: bool):
+def normalize_periods(period_pairs, today=None):
+    """Return valid, merged intervals and the invalid source pairs.
+
+    A pair with no start is ignored. Reversed pairs and starts after ``today``
+    are returned as invalid. Overlapping or adjacent finite intervals merge;
+    finite disjoint intervals stay separate. If any valid pair has no end, all
+    valid pairs merge into one open-ended interval starting at the earliest
+    start.
+
+    Returns ``(intervals, invalid)`` where each interval is ``(start, end)``
+    and ``end`` may be ``None``.
+    """
+
+    cutoff = today or datetime.now()
+    if isinstance(cutoff, date) and not isinstance(cutoff, datetime):
+        cutoff = datetime.combine(cutoff, datetime.min.time())
+
+    valid = []
+    invalid = []
+    for pair in period_pairs or ():
+        if not pair or len(pair) != 2:
+            continue
+        start = _period_datetime(pair[0])
+        end = _period_datetime(pair[1])
+        if start is None:
+            continue
+        if end is not None and start > end:
+            invalid.append((start, end))
+            continue
+        if start > cutoff:
+            invalid.append((start, end))
+            continue
+        valid.append((start, end))
+
+    if not valid:
+        return [], invalid
+
+    if any(end is None for _, end in valid):
+        return [(min(start for start, _ in valid), None)], invalid
+
+    valid.sort()
+    merged = []
+    for start, end in valid:
+        if not merged:
+            merged.append([start, end])
+            continue
+        previous_end = merged[-1][1]
+        if start <= previous_end:
+            if end > previous_end:
+                merged[-1][1] = end
+        else:
+            merged.append([start, end])
+    return [(start, end) for start, end in merged], invalid
+
+
+def _period_datetime(value):
+    """Coerce a station-period value to ``datetime`` or ``None``."""
+
+    if value is None:
+        return None
+    value = coerce_value(value)
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
+    return None
+
+
+def _create_period_statement(model_name, only_code: bool,
+                             with_null_end_date: bool, cutoff=None):
+    cutoff = cutoff or datetime.now()
     columns = [Station.Codigo]
-    start_col, end_col = (
-        getattr(Station, attr) for attr in get_station_period(model_name)
+    start_columns = []
+    end_columns = []
+    for start_attr, end_attr in get_station_periods(model_name):
+        start_col = getattr(Station, start_attr)
+        end_col   = getattr(Station, end_attr)
+        start_columns.append(start_col)
+        end_columns.append(end_col)
+        if not only_code:
+            columns.extend([start_col, end_col])
+
+    statement = select(*columns).where(
+        or_(*(column.isnot(None) for column in start_columns))
     )
-    if not only_code:
-        columns.extend([start_col, end_col])
-    statement = select(*columns).where(start_col.isnot(None))
     if with_null_end_date:
-        statement = statement.where(end_col.is_(None))
+        statement = statement.where(
+            or_(*(
+                and_(
+                    start_col.isnot(None),
+                    start_col <= cutoff,
+                    or_(end_col.is_(None), end_col > cutoff),
+                )
+                for start_col, end_col in zip(start_columns, end_columns)
+            ))
+        )
     return statement
 
 

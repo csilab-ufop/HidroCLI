@@ -39,6 +39,104 @@ from hidrocli.models.hidro import (
 setup_logger()
 
 
+def test_series_models_expose_station_period_pairs():
+    """Every series job has one or two valid Station period pairs."""
+
+    from hidrocli.models.hidro import Station
+
+    for table in SeriesTables:
+        pairs = get_station_periods(table.value)
+        assert pairs, table.value
+        for start, end in pairs:
+            assert hasattr(Station, start), (table.value, start)
+            assert hasattr(Station, end), (table.value, end)
+
+    assert get_station_periods("Chuvas") == (
+        ("PeriodoPluviometroInicio", "PeriodoPluviometroFim"),
+        ("PeriodoRegistradorChuvaInicio", "PeriodoRegistradorChuvaFim"),
+    )
+    assert get_station_periods("Cotas") == (
+        ("PeriodoEscalaInicio", "PeriodoEscalaFim"),
+        ("PeriodoRegistradorNivelInicio", "PeriodoRegistradorNivelFim"),
+    )
+    assert get_station_periods("QualAgua") == (
+        ("PeriodoQualAguaInicio", "PeriodoQualAguaFim"),
+    )
+
+
+def test_normalize_periods_merges_overlapping_and_adjacent():
+    start = datetime(2020, 1, 1)
+    middle = datetime(2020, 6, 1)
+    end = datetime(2021, 1, 1)
+
+    intervals, invalid = normalize_periods([
+        (start, middle),
+        (middle, end),
+        (datetime(2019, 1, 1), datetime(2019, 6, 1)),
+    ])
+
+    assert invalid == []
+    assert intervals == [
+        (datetime(2019, 1, 1), datetime(2019, 6, 1)),
+        (start, end),
+    ]
+
+
+def test_normalize_periods_keeps_finite_disjoint_intervals():
+    intervals, invalid = normalize_periods([
+        ("1950-01-01", "1960-01-01"),
+        ("1980-01-01", "1990-01-01"),
+    ])
+
+    assert invalid == []
+    assert intervals == [
+        (datetime(1950, 1, 1), datetime(1960, 1, 1)),
+        (datetime(1980, 1, 1), datetime(1990, 1, 1)),
+    ]
+
+
+def test_normalize_periods_open_end_merges_to_earliest_start():
+    intervals, invalid = normalize_periods([
+        ("1980-01-01", "1990-01-01"),
+        ("2000-01-01", None),
+        ("1970-01-01", "1975-01-01"),
+    ])
+
+    assert invalid == []
+    assert intervals == [(datetime(1970, 1, 1), None)]
+
+
+def test_normalize_periods_reports_invalid_and_uses_valid_pair():
+    intervals, invalid = normalize_periods([
+        ("2020-01-01", "2019-01-01"),
+        ("1980-01-01", "1990-01-01"),
+    ])
+
+    assert intervals == [(datetime(1980, 1, 1), datetime(1990, 1, 1))]
+    assert invalid == [(datetime(2020, 1, 1), datetime(2019, 1, 1))]
+
+
+def test_normalize_periods_drops_future_start_and_ignores_no_start():
+    today = datetime(2026, 11, 27)
+    intervals, invalid = normalize_periods([
+        (None, "1990-01-01"),
+        ("2030-01-01", "2031-01-01"),
+    ], today=today)
+
+    assert intervals == []
+    assert invalid == [(datetime(2030, 1, 1), datetime(2031, 1, 1))]
+
+
+def test_normalize_periods_returns_no_interval_when_all_invalid():
+    intervals, invalid = normalize_periods([
+        ("2020-01-01", "2019-01-01"),
+        ("2010-01-01", "2009-01-01"),
+    ])
+
+    assert intervals == []
+    assert len(invalid) == 2
+
+
 def _count_rows(model):
     """Count rows for *model* using the patched Hidro connection."""
     import hidrocli.database.hidro as hidro
@@ -206,6 +304,72 @@ def test_upsert_items_inserts_new_and_updates_existing(hidro_db):
         assert session.query(Rain).count() == 2
     finally:
         session.close()
+
+
+def test_get_period_returns_all_series_period_columns(hidro_db):
+    insert_hidro([
+        Station(
+            Codigo=1,
+            PeriodoPluviometroInicio=datetime(2000, 1, 1),
+            PeriodoPluviometroFim=datetime(2005, 1, 1),
+            PeriodoRegistradorChuvaInicio=datetime(2003, 1, 1),
+            PeriodoRegistradorChuvaFim=None,
+        ),
+        Station(
+            Codigo=2,
+            PeriodoRegistradorChuvaInicio=datetime(2010, 1, 1),
+            PeriodoRegistradorChuvaFim=datetime(2015, 1, 1),
+        ),
+        Station(Codigo=3),
+        Station(
+            Codigo=4,
+            PeriodoRegistradorChuvaInicio=datetime(2020, 1, 1),
+            PeriodoRegistradorChuvaFim=datetime(2099, 1, 1),
+        ),
+        Station(
+            Codigo=5,
+            PeriodoRegistradorChuvaInicio=datetime(2099, 1, 1),
+            PeriodoRegistradorChuvaFim=None,
+        ),
+    ])
+
+    rows = get_period("Chuvas").all()
+
+    assert rows == [
+        (
+            1,
+            datetime(2000, 1, 1),
+            datetime(2005, 1, 1),
+            datetime(2003, 1, 1),
+            None,
+        ),
+        (
+            2,
+            None,
+            None,
+            datetime(2010, 1, 1),
+            datetime(2015, 1, 1),
+        ),
+        (
+            4,
+            None,
+            None,
+            datetime(2020, 1, 1),
+            datetime(2099, 1, 1),
+        ),
+        (
+            5,
+            None,
+            None,
+            datetime(2099, 1, 1),
+            None,
+        ),
+    ]
+
+    codes = get_period(
+        "Chuvas", only_code=True, with_null_end_date=True
+    ).scalars().all()
+    assert codes == [1, 4]
 
 
 def test_get_telemetry_stations_filters_by_code(hidro_db):
