@@ -116,11 +116,6 @@ def expected_keys(name: str):
     return entry.get("optional_keys", []), keys
 
 
-def series_job_names():
-    """Return the series job names."""
-    return [table.value for table in SeriesTables]
-
-
 def selectable_job_names():
-    """Return every job name accepted by ``--skip-for`` / ``--run-for``."""
-    return series_job_names() + [table.value for table in TelemetryTables]
+    """Return every job name accepted by ``--skip`` / ``--run``."""
+    return [table.value for table in (*SeriesTables, *TelemetryTables)]

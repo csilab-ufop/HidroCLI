@@ -30,6 +30,7 @@ import pytest
 
 import hidrocli.config
 from hidrocli.config import Config, parse_config, setup_logger
+from hidrocli.jobs import selectable_job_names
 
 
 def test_parse_config_defaults():
@@ -42,8 +43,8 @@ def test_parse_config_defaults():
     assert cfg.RECENT_FIRST is False
     assert cfg.FILTER       == 'DATA_ULTIMA_ATUALIZACAO'
     assert cfg.STATIONS     == ()
-    assert cfg.SKIP_FOR     == ()
-    assert cfg.RUN_FOR      == ()
+    assert cfg.SKIP         == ()
+    assert cfg.RUN          == ()
     assert cfg.INITIAL_DATE is None
     assert cfg.FINAL_DATE   is None
     assert cfg.SAVE_JSON    is False
@@ -104,11 +105,21 @@ def test_parse_config_queue_recovery_flags():
 
 
 def test_parse_config_selection_includes_telemetry():
-    cfg = parse_config(['--run-for', 'Telemetria', 'Chuvas'])
-    assert cfg.RUN_FOR == ('Telemetria', 'Chuvas')
+    cfg = parse_config(['--run', 'Telemetria', 'Chuvas'])
+    assert cfg.RUN == ('Telemetria', 'Chuvas')
 
-    cfg = parse_config(['--skip-for', 'Telemetria'])
-    assert cfg.SKIP_FOR == ('Telemetria',)
+    cfg = parse_config(['--skip', 'Telemetria'])
+    assert cfg.SKIP == ('Telemetria',)
+
+    cfg = parse_config([])
+    assert cfg.SKIP == () and cfg.RUN == ()
+
+    cfg = parse_config(['--skip'])
+    assert cfg.SKIP == tuple(selectable_job_names())
+    assert cfg.RUN == ()
+
+    cfg = parse_config(['--run'])
+    assert cfg.SKIP == () and cfg.RUN == ()
 
 
 def test_parse_config_accepts_none_log_level():

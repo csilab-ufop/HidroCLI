@@ -579,9 +579,7 @@ def test_handle_job_request_telemetry(mock_token, mock_request, mock_queue,
 @patch('hidrocli.jobs.runner.check_base_job')
 def test_run_runs_telemetry_after_series(mock_base, mock_series,
                                          mock_telemetry, monkeypatch):
-    _set_config(
-        monkeypatch, SKIP_SERIES_JOBS=False, SKIP_FOR=(), RUN_FOR=(),
-    )
+    _set_config(monkeypatch, SKIP=(), RUN=())
 
     hidrocli.jobs.runner.run(hidrocli.jobs.runner.CONFIG)
 
@@ -595,7 +593,10 @@ def test_run_runs_telemetry_after_series(mock_base, mock_series,
 @patch('hidrocli.jobs.runner.check_base_job')
 def test_run_skips_series_and_telemetry_together(mock_base, mock_series,
                                                  mock_telemetry, monkeypatch):
-    _set_config(monkeypatch, SKIP_SERIES_JOBS=True)
+    _set_config(
+        monkeypatch,
+        SKIP=tuple(JobConfig.Series) + tuple(JobConfig.Telemetry),
+    )
 
     hidrocli.jobs.runner.run(hidrocli.jobs.runner.CONFIG)
 
@@ -607,11 +608,11 @@ def test_run_skips_series_and_telemetry_together(mock_base, mock_series,
 @patch('hidrocli.jobs.runner.check_telemetry_job')
 @patch('hidrocli.jobs.runner.check_series_job')
 @patch('hidrocli.jobs.runner.check_base_job')
-def test_run_for_telemetria_skips_series(mock_base, mock_series,
-                                         mock_telemetry, monkeypatch):
+def test_run_telemetria_skips_series(mock_base, mock_series,
+                                     mock_telemetry, monkeypatch):
     _set_config(
-        monkeypatch, SKIP_SERIES_JOBS=False, SKIP_FOR=(),
-        RUN_FOR=(str(JobConfig.Telemetry.TELEMETRY),),
+        monkeypatch, SKIP=(),
+        RUN=(str(JobConfig.Telemetry.TELEMETRY),),
     )
 
     hidrocli.jobs.runner.run(hidrocli.jobs.runner.CONFIG)
@@ -623,11 +624,10 @@ def test_run_for_telemetria_skips_series(mock_base, mock_series,
 @patch('hidrocli.jobs.runner.check_telemetry_job')
 @patch('hidrocli.jobs.runner.check_series_job')
 @patch('hidrocli.jobs.runner.check_base_job')
-def test_skip_for_telemetria_skips_only_telemetry(mock_base, mock_series,
-                                                  mock_telemetry, monkeypatch):
+def test_skip_telemetria_skips_only_telemetry(mock_base, mock_series,
+                                              mock_telemetry, monkeypatch):
     _set_config(
-        monkeypatch, SKIP_SERIES_JOBS=False,
-        SKIP_FOR=(str(JobConfig.Telemetry.TELEMETRY),), RUN_FOR=(),
+        monkeypatch, SKIP=(str(JobConfig.Telemetry.TELEMETRY),), RUN=(),
     )
 
     hidrocli.jobs.runner.run(hidrocli.jobs.runner.CONFIG)

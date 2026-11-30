@@ -1659,14 +1659,9 @@ def run(config: Config):
         _prepare_job(job)
         check_base_job(job)
 
-    if CONFIG.SKIP_SERIES_JOBS:
-        _announce(rule)
-        _announce("Skiping series and telemetry jobs.")
-        return
-
     for job in (*JobConfig.Series, *JobConfig.Telemetry):
         _announce(rule)
-        if (job in CONFIG.SKIP_FOR or (len(CONFIG.RUN_FOR) > 0 and job not in CONFIG.RUN_FOR)):
+        if job in CONFIG.SKIP or (CONFIG.RUN and job not in CONFIG.RUN):
             _announce(f"Skiping job for {job}.")
             continue
         _print_job_header(job)

@@ -1491,7 +1491,9 @@ def test_run_prepares_each_base_job_before_checking(monkeypatch):
     )
     monkeypatch.setattr(runner, "CONFIG", runner.CONFIG)
 
-    runner.run(runner.CONFIG._replace(SKIP_SERIES_JOBS=True))
+    runner.run(runner.CONFIG._replace(
+        SKIP=tuple(runner.JobConfig.Series) + tuple(runner.JobConfig.Telemetry)
+    ))
 
     expected = []
     for job in runner.JobConfig.Base:

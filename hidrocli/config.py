@@ -49,9 +49,8 @@ class Config(NamedTuple):
     MAX_WORKERS: int  = 10
     BATCH_SIZE:  int  = 1000
     RECENT_FIRST: bool = False
-    SKIP_SERIES_JOBS: bool = False
-    SKIP_FOR:  tuple = ()
-    RUN_FOR:   tuple = ()
+    SKIP: tuple = ()
+    RUN:  tuple = ()
     STATIONS:  tuple = ()
     FILTER:    str   = "DATA_ULTIMA_ATUALIZACAO"
     INITIAL_DATE: Optional[datetime] = None
@@ -106,18 +105,15 @@ def parse_config(argv=None):
                         choices=['TRACE', 'VERBOSE', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'NONE'],
                         help='Set logging level (NONE disables all logging)')
 
-    parser.add_argument('--skip-series-jobs', action='store_true', default=False,
-                        help='Skip all series and telemetry jobs when present')
-
     from hidrocli.jobs import selectable_job_names
 
-    parser.add_argument('--skip-for', default=[], nargs='*',
-                        choices=selectable_job_names(),
-                        help='Skip job creation and requesition for the given choices')
+    names = selectable_job_names()
 
-    parser.add_argument('--run-for', default=[], nargs='*',
-                        choices=selectable_job_names(),
-                        help='Runs only the choosen Jobs')
+    parser.add_argument('--skip', default=None, nargs='*', choices=names,
+                        help='Skip the given series/telemetry jobs; omit names to skip all')
+
+    parser.add_argument('--run', default=None, nargs='*', choices=names,
+                        help='Run only the given series/telemetry jobs; omit names to run all')
 
     parser.add_argument('--stations', default=[], nargs='*', type=int,
                         help='Station codes to filter series and telemetry jobs')
@@ -166,9 +162,8 @@ def parse_config(argv=None):
         MAX_WORKERS  = args.max_workers,
         BATCH_SIZE   = args.batch_size,
         RECENT_FIRST = args.recent_first,
-        SKIP_SERIES_JOBS = args.skip_series_jobs,
-        SKIP_FOR     = tuple(args.skip_for),
-        RUN_FOR      = tuple(args.run_for),
+        SKIP        = tuple(args.skip or names) if args.skip is not None else (),
+        RUN         = tuple(args.run or ()),
         STATIONS     = tuple(args.stations),
         FILTER       = args.filter,
         INITIAL_DATE = args.initial_date,
