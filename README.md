@@ -44,15 +44,15 @@ See [Architecture](https://github.com/csilab-ufop/HidroCLI/wiki/architecture) fo
 ```
 usage: hidrocli [-h] [--hidro HIDRO] [--client CLIENT]
                 [--max-workers MAX_WORKERS] [--batch-size BATCH_SIZE]
+                [--recent-first]
                 [--log-level {TRACE,VERBOSE,DEBUG,INFO,WARNING,ERROR,NONE}]
-                [--skip-series-jobs]
-                [--skip-for [{Chuvas,ResumoDescarga,Sedimentos,Vazoes,Granulometria,CurvaDescarga,QualAgua,PerfilTransversal,Cotas,Telemetria} ...]]
-                [--run-for [{Chuvas,ResumoDescarga,Sedimentos,Vazoes,Granulometria,CurvaDescarga,QualAgua,PerfilTransversal,Cotas,Telemetria} ...]]
+                [--skip [{Chuvas,ResumoDescarga,Sedimentos,Vazoes,Granulometria,CurvaDescarga,QualAgua,PerfilTransversal,Cotas,Telemetria} ...]]
+                [--run [{Chuvas,ResumoDescarga,Sedimentos,Vazoes,Granulometria,CurvaDescarga,QualAgua,PerfilTransversal,Cotas,Telemetria} ...]]
                 [--stations [STATIONS ...]]
                 [--filter {DATA_LEITURA,DATA_ULTIMA_ATUALIZACAO}]
                 [--initial-date YYYY-MM-DD] [--final-date YYYY-MM-DD]
                 [--save-json] [--read-json] [--json-dir JSON_DIR]
-                [--trace-records]
+                [--trace-records] [--retry-invalid] [--reset-retries]
 
 options:
   -h, --help            show this help message and exit
@@ -62,14 +62,15 @@ options:
                         Maximum number of worker threads
   --batch-size BATCH_SIZE
                         Jobs fetched per page and write-queue capacity
+  --recent-first        Request newest series and telemetry windows first
   --log-level {TRACE,VERBOSE,DEBUG,INFO,WARNING,ERROR,NONE}
                         Set logging level (NONE disables all logging)
-  --skip-series-jobs    Skip all series and telemetry jobs when present
-  --skip-for [{Chuvas,ResumoDescarga,Sedimentos,Vazoes,Granulometria,CurvaDescarga,QualAgua,PerfilTransversal,Cotas,Telemetria} ...]
-                        Skip job creation and requesition for the given
-                        choices
-  --run-for [{Chuvas,ResumoDescarga,Sedimentos,Vazoes,Granulometria,CurvaDescarga,QualAgua,PerfilTransversal,Cotas,Telemetria} ...]
-                        Runs only the choosen Jobs
+  --skip [{Chuvas,ResumoDescarga,Sedimentos,Vazoes,Granulometria,CurvaDescarga,QualAgua,PerfilTransversal,Cotas,Telemetria} ...]
+                        Skip the given series/telemetry jobs; omit names to
+                        skip all
+  --run [{Chuvas,ResumoDescarga,Sedimentos,Vazoes,Granulometria,CurvaDescarga,QualAgua,PerfilTransversal,Cotas,Telemetria} ...]
+                        Run only the given series/telemetry jobs; omit names
+                        to run all
   --stations [STATIONS ...]
                         Station codes to filter series and telemetry jobs
   --filter {DATA_LEITURA,DATA_ULTIMA_ATUALIZACAO}
@@ -87,6 +88,9 @@ options:
   --json-dir JSON_DIR   Directory where raw JSON payloads are read from and
                         saved
   --trace-records       Save JobRecords provenance for written data rows
+  --retry-invalid       Requeue invalid jobs as pending before running
+  --reset-retries       Reset failed attempt counters for selected series and
+                        telemetry jobs
 ```
 
 ## Documentation
