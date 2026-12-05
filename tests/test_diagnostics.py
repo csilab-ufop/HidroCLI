@@ -24,9 +24,11 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 import logging
+from datetime import datetime
 
 from hidrocli.database import DatabaseConnection, DatabaseType
 from hidrocli.database import diagnostics
+from hidrocli.models.hidro import Station
 from hidro_orm import runner
 from hidro_orm.schema import DbKind
 
@@ -64,6 +66,49 @@ def test_diagnostics_cheap_checks_at_trace(tmp_path, caplog):
         assert any("foreign_keys=" in message for message in messages)
         assert any("schema matches metadata" in message for message in messages)
         assert not any("quick_check" in message for message in messages)
+    finally:
+        database.close()
+
+
+def test_diagnostics_inventory_mismatches_at_trace(tmp_path, caplog):
+    path, database = _database(tmp_path)
+    session = database.get_session()
+    try:
+        session.add_all([
+            Station(Codigo=1, TipoEstacaoPluviometro=1),
+            Station(
+                Codigo=2,
+                TipoEstacaoPluviometro=0,
+                PeriodoPluviometroInicio=datetime(2020, 1, 1),
+                PeriodoPluviometroFim=datetime(2019, 1, 1),
+            ),
+            Station(
+                Codigo=3,
+                TipoEstacaoPluviometro=0,
+                PeriodoPluviometroInicio=datetime(2020, 1, 1),
+                PeriodoPluviometroFim=datetime(2021, 1, 1),
+            ),
+        ])
+        session.commit()
+    finally:
+        session.close()
+
+    try:
+        caplog.set_level(diagnostics.TRACE, logger="hidrocli.database.diagnostics")
+        diagnostics.log_database_diagnostics(DbKind.HIDRO, path, database)
+        messages = _messages(caplog)
+        assert any(
+            "inventory pluviometro: type=1 without period=1" in message
+            for message in messages
+        )
+        assert any(
+            "inventory pluviometro: invalid periods=1" in message
+            for message in messages
+        )
+        assert any(
+            "inventory pluviometro: period without tipo=2" in message
+            for message in messages
+        )
     finally:
         database.close()
 

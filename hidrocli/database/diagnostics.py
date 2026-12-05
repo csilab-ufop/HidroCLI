@@ -56,6 +56,65 @@ _SERIES_TABLES = (
     "QualAgua", "ResumoDescarga", "Sedimentos", "Vazoes",
 )
 
+_INVENTORY_CHECKS = (
+    (
+        "pluviometro",
+        "TipoEstacaoPluviometro",
+        "PeriodoPluviometroInicio",
+        "PeriodoPluviometroFim",
+        ("PeriodoPluviometroInicio", "PeriodoRegistradorChuvaInicio"),
+    ),
+    (
+        "registrador_chuva",
+        "TipoEstacaoRegistradorChuva",
+        "PeriodoRegistradorChuvaInicio",
+        "PeriodoRegistradorChuvaFim",
+        ("PeriodoRegistradorChuvaInicio",),
+    ),
+    (
+        "escala",
+        "TipoEstacaoEscala",
+        "PeriodoEscalaInicio",
+        "PeriodoEscalaFim",
+        ("PeriodoEscalaInicio", "PeriodoRegistradorNivelInicio"),
+    ),
+    (
+        "registrador_nivel",
+        "TipoEstacaoRegistradorNivel",
+        "PeriodoRegistradorNivelInicio",
+        "PeriodoRegistradorNivelFim",
+        ("PeriodoRegistradorNivelInicio",),
+    ),
+    (
+        "descarga_liquida",
+        "TipoEstacaoDescLiquida",
+        "PeriodoDescLiquidaInicio",
+        "PeriodoDescLiquidaFim",
+        ("PeriodoDescLiquidaInicio",),
+    ),
+    (
+        "sedimentos",
+        "TipoEstacaoSedimentos",
+        "PeriodoSedimentosInicio",
+        "PeriodoSedimentosFim",
+        ("PeriodoSedimentosInicio",),
+    ),
+    (
+        "qualidade_agua",
+        "TipoEstacaoQualAgua",
+        "PeriodoQualAguaInicio",
+        "PeriodoQualAguaFim",
+        ("PeriodoQualAguaInicio",),
+    ),
+    (
+        "telemetria",
+        "TipoEstacaoTelemetrica",
+        "PeriodoTelemetricaInicio",
+        "PeriodoTelemetricaFim",
+        ("PeriodoTelemetricaInicio",),
+    ),
+)
+
 _SMALL_ORPHANS = (
     (
         "Rio.SubBaciaCodigo -> SubBacia",
@@ -155,6 +214,8 @@ def log_database_diagnostics(kind: DbKind | str, db_path, database) -> None:
         with database.engine.connect() as connection:
             _log_pragmas(connection, label)
             _log_schema(kind, db_path, label)
+            if kind is DbKind.HIDRO:
+                _log_inventory(connection, label)
             if logger.isEnabledFor(logging.DEBUG):
                 _log_deep(connection, label, kind)
             if logger.isEnabledFor(VERBOSE):
@@ -216,6 +277,41 @@ def _query_count(connection, sql: str, label: str, description: str):
     except Exception as exc:
         logger.log(logging.DEBUG, f"[DB {label}] {description} skipped: {exc}")
         return None
+
+
+def _log_inventory(connection, label: str) -> None:
+    """Log Tipo/period consistency counts at TRACE."""
+
+    for name, flag, start, end, related in _INVENTORY_CHECKS:
+        no_period = " AND ".join(f'"{column}" IS NULL' for column in related)
+        checks = (
+            (
+                "type=1 without period",
+                f'SELECT count(*) FROM Estacao '
+                f'WHERE coalesce("{flag}", 0) = 1 AND {no_period}',
+            ),
+            (
+                "invalid periods",
+                f'SELECT count(*) FROM Estacao '
+                f'WHERE "{start}" IS NOT NULL AND '
+                f'("{end}" IS NOT NULL AND "{start}" > "{end}" '
+                f'OR "{start}" > datetime(\'now\'))',
+            ),
+            (
+                "period without tipo",
+                f'SELECT count(*) FROM Estacao '
+                f'WHERE "{start}" IS NOT NULL AND coalesce("{flag}", 0) = 0',
+            ),
+        )
+        for description, sql in checks:
+            count = _query_count(
+                connection, sql, label, f"inventory {name} {description}",
+            )
+            if count is not None:
+                logger.log(
+                    TRACE,
+                    f"[DB {label}] inventory {name}: {description}={count}",
+                )
 
 
 def _log_deep(connection, label: str, kind: DbKind) -> None:
