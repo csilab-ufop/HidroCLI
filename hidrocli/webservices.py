@@ -54,6 +54,10 @@ _DATA_ENDPOINTS_MAP = {
 _BASE_JOBS = {"Bacia", "SubBacia", "Entidade", "Municipio", "Rio", "Estado"}
 
 
+class CacheMiss(Exception):
+    """Raised when a cached payload is missing and API fallback is disabled."""
+
+
 def _request_hidro_ws(endpoint, headers, params={}):
     """ Make a request to ANA API and returns the json.
 
@@ -143,12 +147,17 @@ def request_token(client_id: str, client_password: str, max_retries=3, retry_del
 def request_job_data(job_name: str, token: str, params: dict,
                      save_json: bool = False,
                      json_dir: str = "json",
-                     read_json: bool = False) -> (bool, dict):
+                     read_json: bool = False,
+                     on_cache_hit=None,
+                     on_cache_miss=None,
+                     allow_api_fallback: bool = True) -> (bool, dict):
     """ Request data to ANA API and returns it.
 
     When ``read_json`` is true, a payload previously saved under ``json_dir``
-    is returned without contacting the API. Missing or unreadable payloads
-    fall back to the API.
+    is returned without contacting the API. Successful cache loads call
+    ``on_cache_hit``; missing or unreadable payloads call ``on_cache_miss`` and
+    fall back to the API, unless ``allow_api_fallback`` is false. In that case
+    the miss is raised as :class:`CacheMiss` so a later API pass can handle it.
 
     When ``save_json`` is true, payloads fetched from the API are also written
     under ``json_dir`` following :func:`_json_file_path`.
@@ -156,17 +165,43 @@ def request_job_data(job_name: str, token: str, params: dict,
     :returns: ``(True, items)`` on success, ``(False, [])`` on a request
         failure.
 
+    :raises CacheMiss: when ``read_json`` is true, ``allow_api_fallback`` is
+        false, and the cached payload is missing or unreadable.
     :raises requests.exceptions.HTTPError: when the API returns a non-2xx
         status, propagated from :func:`_request_hidro_ws`.
     """
 
     if read_json:
+        fallback = (
+            "requesting from API" if allow_api_fallback
+            else "leaving it for the API pass"
+        )
         try:
-            return (True, _load_response(job_name, params, json_dir))
+            items = _load_response(job_name, params, json_dir)
         except FileNotFoundError:
-            logger.verbose(f"[REQUEST_DATA]: (load): {job_name}: not found, requesting from API")
+            logger.verbose(
+                f"[REQUEST_DATA]: (load): {job_name}: not found, {fallback}"
+            )
         except Exception as e:
-            logger.warning(f"[REQUEST_DATA]: (load): {job_name}: {e}, requesting from API")
+            logger.warning(
+                f"[REQUEST_DATA]: (load): {job_name}: {e}, {fallback}"
+            )
+        else:
+            if on_cache_hit is not None:
+                try:
+                    on_cache_hit()
+                except Exception as e:
+                    logger.verbose(f"[REQUEST_DATA]: cache-hit callback failed: {e}")
+            return (True, items)
+
+        if on_cache_miss is not None:
+            try:
+                on_cache_miss()
+            except Exception as e:
+                logger.verbose(f"[REQUEST_DATA]: cache-miss callback failed: {e}")
+
+        if not allow_api_fallback:
+            raise CacheMiss(f"{job_name}: cached payload is missing or unreadable")
 
     headers = {
         "accept":        "*/*",

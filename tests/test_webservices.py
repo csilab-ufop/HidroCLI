@@ -35,7 +35,7 @@ from datetime import datetime
 from hidrocli.config import setup_logger
 from hidrocli.webservices import (
     request_job_data, request_token,
-    _request_hidro_ws, _json_file_path, _load_response,
+    _request_hidro_ws, _json_file_path, _load_response, CacheMiss,
 )
 
 setup_logger()
@@ -343,6 +343,53 @@ def test_request_job_data_read_json_falls_back_when_missing(mock_request,
 
 
 @patch('hidrocli.webservices._request_hidro_ws')
+def test_request_job_data_cache_miss_callback(mock_request, tmp_path):
+    """A missing cache file invokes the miss callback before API fallback."""
+
+    mock_request.return_value = {"items": [{"codigobacia": "1"}]}
+    misses = []
+
+    request_job_data(
+        "Bacia", "token", {}, json_dir=str(tmp_path), read_json=True,
+        on_cache_miss=lambda: misses.append(True),
+    )
+
+    assert misses == [True]
+
+
+@patch('hidrocli.webservices._request_hidro_ws')
+def test_request_job_data_cache_hit_skips_miss_callback(mock_request, tmp_path):
+    """A cache hit does not invoke the miss callback."""
+
+    (tmp_path / "Bacia.json").write_text(json.dumps([{"codigobacia": "1"}]))
+    misses = []
+
+    request_job_data(
+        "Bacia", "token", {}, json_dir=str(tmp_path), read_json=True,
+        on_cache_miss=lambda: misses.append(True),
+    )
+
+    assert misses == []
+    mock_request.assert_not_called()
+
+
+@patch('hidrocli.webservices._request_hidro_ws')
+def test_request_job_data_cache_hit_callback(mock_request, tmp_path):
+    """A cache hit invokes the hit callback and never calls the API."""
+
+    (tmp_path / "Bacia.json").write_text(json.dumps([{"codigobacia": "1"}]))
+    hits = []
+
+    request_job_data(
+        "Bacia", "token", {}, json_dir=str(tmp_path), read_json=True,
+        on_cache_hit=lambda: hits.append(True),
+    )
+
+    assert hits == [True]
+    mock_request.assert_not_called()
+
+
+@patch('hidrocli.webservices._request_hidro_ws')
 def test_request_job_data_read_json_falls_back_when_corrupt(mock_request,
                                                             tmp_path, caplog):
     (tmp_path / "Bacia.json").write_text("{not json")
@@ -357,6 +404,55 @@ def test_request_job_data_read_json_falls_back_when_corrupt(mock_request,
     assert result == items
     mock_request.assert_called_once()
     assert "requesting from API" in caplog.text
+
+
+@patch('hidrocli.webservices._request_hidro_ws')
+def test_request_job_data_cache_only_miss_raises(mock_request, tmp_path):
+    """A cache-only pass raises CacheMiss instead of contacting the API."""
+
+    misses = []
+
+    with pytest.raises(CacheMiss):
+        request_job_data(
+            "Bacia", "token", {}, json_dir=str(tmp_path), read_json=True,
+            allow_api_fallback=False,
+            on_cache_miss=lambda: misses.append(True),
+        )
+
+    assert misses == [True]
+    mock_request.assert_not_called()
+
+
+@patch('hidrocli.webservices._request_hidro_ws')
+def test_request_job_data_cache_only_corrupt_raises(mock_request, tmp_path):
+    """A corrupt cache file is also a miss in a cache-only pass."""
+
+    (tmp_path / "Bacia.json").write_text("{not json")
+
+    with pytest.raises(CacheMiss):
+        request_job_data(
+            "Bacia", "token", {}, json_dir=str(tmp_path), read_json=True,
+            allow_api_fallback=False,
+        )
+
+    mock_request.assert_not_called()
+
+
+@patch('hidrocli.webservices._request_hidro_ws')
+def test_request_job_data_cache_only_hit_returns_items(mock_request, tmp_path):
+    """A cache-only pass still returns a cached payload."""
+
+    items = [{"codigobacia": "1"}]
+    (tmp_path / "Bacia.json").write_text(json.dumps(items))
+
+    success, result = request_job_data(
+        "Bacia", "token", {}, json_dir=str(tmp_path), read_json=True,
+        allow_api_fallback=False,
+    )
+
+    assert success is True
+    assert result == items
+    mock_request.assert_not_called()
 
 
 @patch('hidrocli.webservices._request_hidro_ws')

@@ -37,7 +37,15 @@ def cli() -> None:
         raise SystemExit(f"[ERROR]: {exc}") from None
 
     import hidrocli.jobs.runner
-    hidrocli.jobs.runner.run(parsed)
+    hidrocli.jobs.runner.install_signal_handlers()
+    try:
+        hidrocli.jobs.runner.run(parsed)
+    finally:
+        hidrocli.jobs.runner.restore_signal_handlers()
+
+    exit_code = hidrocli.jobs.runner.shutdown_exit_code()
+    if exit_code:
+        raise SystemExit(exit_code)
 
 if __name__ == "__main__":
     cli()

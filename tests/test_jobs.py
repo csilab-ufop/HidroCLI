@@ -37,6 +37,7 @@ from requests.exceptions import ChunkedEncodingError, ReadTimeout
 
 import hidrocli.jobs.runner
 from hidrocli.config import setup_logger
+from hidrocli.webservices import CacheMiss
 
 setup_logger()
 
@@ -342,8 +343,29 @@ def test_progress_renders_bar_stats_and_throttle(monkeypatch):
     assert "Jobs 1/1" in output
     assert "limiter 8/8" not in output
     assert "Workers: 8/8" in output
-    assert "errors 2" in output
+    assert "Errors: 2" in output
     assert "throttle 1.0s" in output
+
+
+def test_cache_miss_counter_only_in_read_json(monkeypatch):
+    import hidrocli.jobs.runner as runner
+
+    _set_config(monkeypatch, READ_JSON=True)
+    runner._reset_request_errors()
+    runner._record_cache_miss()
+    assert runner._cache_miss_count() == 1
+
+    _set_config(monkeypatch, READ_JSON=False)
+    runner._record_cache_miss()
+    runner._record_cache_hit()
+    assert runner._cache_miss_count() == 1
+    assert runner._cache_hit_count() == 0
+    runner._reset_request_errors()
+
+    _set_config(monkeypatch, READ_JSON=True)
+    runner._record_cache_hit()
+    assert runner._cache_hit_count() == 1
+    runner._reset_request_errors()
 
 
 def test_bar_stats_shows_updated_and_static_workers():
@@ -360,6 +382,242 @@ def test_bar_stats_shows_updated_and_static_workers():
     assert "jobs updated: 3" in text
     assert "Workers: 4/4" in text
     assert "errors 2" in text
+
+
+def test_bar_stats_shows_cache_counters():
+    bar = MagicMock()
+    bar.format_dict = {
+        "n": 1, "total": 1, "elapsed": 0, "rate": None,
+    }
+
+    text = hidrocli.jobs.runner._bar_stats(
+        bar, "Jobs", "job", workers=4, errors=2,
+        cache_hits=5, cache_misses=3, cached=True,
+    )
+
+    assert "Threads: 4" in text
+    assert "Workers:" not in text
+    assert "Cache Hit/Miss: 5/3" in text
+    assert "API Errors" not in text
+
+
+def test_shutdown_signal_sets_event_and_exit_code():
+    import signal
+
+    import hidrocli.jobs.runner as runner
+
+    runner._reset_shutdown_state()
+    try:
+        runner._handle_shutdown(signal.SIGINT, None)
+        assert runner.shutdown_requested() is True
+        assert runner.shutdown_exit_code() == 0
+        runner._mark_shutdown_incomplete()
+        assert runner.shutdown_exit_code() == 130
+    finally:
+        runner._reset_shutdown_state()
+
+    try:
+        runner._handle_shutdown(signal.SIGTERM, None)
+        assert runner.shutdown_exit_code() == 0
+        runner._mark_shutdown_incomplete()
+        assert runner.shutdown_exit_code() == 143
+    finally:
+        runner._reset_shutdown_state()
+
+
+def test_shutdown_signal_treats_tstp_as_stop():
+    import signal
+
+    import hidrocli.jobs.runner as runner
+
+    runner._reset_shutdown_state()
+    try:
+        runner._handle_shutdown(signal.SIGTSTP, None)
+        assert runner.shutdown_requested() is True
+        assert runner.shutdown_exit_code() == 0
+        runner._mark_shutdown_incomplete()
+        assert runner.shutdown_exit_code() == 148
+    finally:
+        runner._reset_shutdown_state()
+
+
+def test_shutdown_tstp_resumes_the_process_group(monkeypatch):
+    import signal
+
+    import hidrocli.jobs.runner as runner
+
+    calls = []
+    monkeypatch.setattr(
+        runner, "_resume_process_group", lambda: calls.append(True)
+    )
+    runner._reset_shutdown_state()
+    try:
+        runner._handle_shutdown(signal.SIGINT, None)
+        assert calls == []
+        runner._reset_shutdown_state()
+        runner._handle_shutdown(signal.SIGTSTP, None)
+        assert calls == [True]
+    finally:
+        runner._reset_shutdown_state()
+
+
+def test_shutdown_remaining_uses_the_signal_deadline():
+    import hidrocli.jobs.runner as runner
+
+    runner._reset_shutdown_state()
+    try:
+        assert runner._shutdown_remaining() is None
+        runner._SHUTDOWN_EVENT.set()
+        remaining = runner._shutdown_remaining()
+        assert 0 < remaining <= runner.SHUTDOWN_GRACE_SECONDS
+    finally:
+        runner._reset_shutdown_state()
+
+
+def test_shutdown_watchdog_forces_exit(monkeypatch):
+    import signal
+
+    import hidrocli.jobs.runner as runner
+
+    runner._reset_shutdown_state()
+    try:
+        runner._SHUTDOWN_EVENT.set()
+        runner._SHUTDOWN_SIGNAL = signal.SIGINT
+        runner._SHUTDOWN_GENERATION = 7
+        monkeypatch.setattr(runner, "SHUTDOWN_GRACE_SECONDS", 0.0)
+        monkeypatch.setattr(runner, "SHUTDOWN_HARD_MARGIN", 0.0)
+        forced = []
+        monkeypatch.setattr(
+            runner, "_force_exit",
+            lambda code, message=None: forced.append(code),
+        )
+
+        runner._shutdown_watchdog(6)
+        assert forced == []
+
+        runner._shutdown_watchdog(7)
+        assert forced == [130]
+    finally:
+        runner._reset_shutdown_state()
+
+
+def test_force_exit_clears_progress_line(monkeypatch):
+    import hidrocli.jobs.runner as runner
+
+    class TTY:
+        def isatty(self):
+            return True
+
+        def flush(self):
+            pass
+
+    writes = []
+    exits = []
+    monkeypatch.setattr(runner.sys, "stderr", TTY())
+    monkeypatch.setattr(
+        runner.os, "write", lambda fd, data: writes.append((fd, data))
+    )
+    monkeypatch.setattr(runner.os, "_exit", lambda code: exits.append(code))
+
+    runner._force_exit(0, "Interrupted")
+
+    assert writes == [(2, b"\rInterrupted\x1b[K\n")]
+    assert exits == [0]
+
+
+def test_force_exit_plain_message_when_redirected(monkeypatch):
+    import hidrocli.jobs.runner as runner
+
+    class Pipe:
+        def isatty(self):
+            return False
+
+        def flush(self):
+            pass
+
+    writes = []
+    exits = []
+    monkeypatch.setattr(runner.sys, "stderr", Pipe())
+    monkeypatch.setattr(
+        runner.os, "write", lambda fd, data: writes.append((fd, data))
+    )
+    monkeypatch.setattr(runner.os, "_exit", lambda code: exits.append(code))
+
+    runner._force_exit(0, "Interrupted")
+
+    assert writes == [(2, b"Interrupted\n")]
+    assert exits == [0]
+
+
+@patch('hidrocli.jobs.runner.count_job_by_status', return_value=[])
+@patch('hidrocli.jobs.runner.db_writer')
+@patch('hidrocli.jobs.runner.iter_jobs', return_value=iter([]))
+@patch('hidrocli.jobs.runner._make_progress_bar')
+def test_trigger_job_shutdown_full_writer_queue_exits_clean(
+        mock_bar, mock_iter, mock_writer, mock_count, monkeypatch):
+    """A full writer queue during shutdown must not block the main thread."""
+
+    import time
+
+    import hidrocli.jobs.runner as runner
+
+    runner._reset_shutdown_state()
+    _set_config(monkeypatch, MAX_WORKERS=1, BATCH_SIZE=1, READ_JSON=False)
+    bar = mock_bar.return_value
+    bar.disable = True
+    bar.format_dict = {"n": 0, "total": 0, "elapsed": 0, "rate": None}
+    queue = Queue(maxsize=1)
+    queue.put("occupied")
+    monkeypatch.setattr(runner, "write_queue", queue)
+    forced = []
+
+    def force_exit(code, message=None):
+        forced.append((code, message))
+        raise SystemExit(code)
+
+    monkeypatch.setattr(runner, "_force_exit", force_exit)
+    try:
+        runner._SHUTDOWN_EVENT.set()
+        runner._SHUTDOWN_DEADLINE = time.monotonic() - 1
+        with pytest.raises(SystemExit):
+            runner.trigger_job(
+                runner.JobConfig.Series.RAIN, [], 0
+            )
+    finally:
+        runner._reset_shutdown_state()
+
+    assert forced[0][0] == 0
+    assert "queue full" in forced[0][1]
+
+
+
+@patch('hidrocli.jobs.runner.count_job_by_status', return_value=[])
+@patch('hidrocli.jobs.runner.db_writer')
+@patch('hidrocli.jobs.runner.write_queue')
+@patch('hidrocli.jobs.runner.iter_jobs')
+@patch('hidrocli.jobs.runner._make_progress_bar')
+def test_trigger_job_stops_scheduling_after_shutdown(
+        mock_bar, mock_iter, mock_queue, mock_writer, mock_count,
+        monkeypatch):
+    import hidrocli.jobs.runner as runner
+
+    runner._reset_shutdown_state()
+    bar = mock_bar.return_value
+    bar.disable = True
+    bar.format_dict = {"n": 0, "total": 1, "elapsed": 0, "rate": None}
+    mock_iter.return_value = iter([MagicMock(ID=1)])
+    _set_config(monkeypatch, MAX_WORKERS=1, BATCH_SIZE=10)
+    runner._SHUTDOWN_EVENT.set()
+
+    try:
+        runner.trigger_job(
+            runner.JobConfig.Series.RAIN, [], 1
+        )
+    finally:
+        runner._reset_shutdown_state()
+
+    mock_iter.assert_called_once()
+    mock_queue.put.assert_called()
 
 
 @patch('hidrocli.jobs.runner.count_job_by_status', return_value=[])
@@ -387,13 +645,17 @@ def test_trigger_job_read_json_shows_static_workers(
     assert mock_stats.call_args.kwargs["limiter"] is None
     assert mock_stats.call_args.kwargs["workers"] == 4
     assert mock_stats.call_args.kwargs["errors"] == 0
+    assert mock_stats.call_args.kwargs["cached"] is True
+    assert mock_stats.call_args.kwargs["cache_hits"] == 0
+    assert mock_stats.call_args.kwargs["cache_misses"] == 0
     for call in mock_stats.call_args_list:
         assert call.kwargs["limiter"] is None
         assert call.kwargs["workers"] == 4
         assert call.kwargs["errors"] == 0
+        assert call.kwargs["cached"] is True
 
 
-@patch('hidrocli.jobs.runner.count_job_by_status', return_value=[(5, 2), (6, 1)])
+@patch('hidrocli.jobs.runner.count_job_by_status', return_value=[(4, 2), (5, 1)])
 @patch('hidrocli.jobs.runner.write_queue')
 @patch('hidrocli.jobs.runner.db_writer')
 @patch('hidrocli.jobs.runner.handle_job_request')
@@ -417,6 +679,117 @@ def test_trigger_job_summary_includes_empty(
     )
 
     assert any("Completed: 2, Empty: 1" in message for message in messages)
+    assert any("Cache Hit/Miss: 0/0" in message for message in messages)
+
+
+@patch('hidrocli.jobs.runner.write_queue')
+@patch('hidrocli.jobs.runner.request_job_data',
+       side_effect=CacheMiss("missing payload"))
+@patch('hidrocli.jobs.runner.get_token', return_value="token")
+def test_handle_job_request_cache_only_miss_leaves_pending(
+        mock_token, mock_request, mock_queue, monkeypatch):
+    """A cache-only miss leaves the job PENDING and counts no API error."""
+
+    _set_config(monkeypatch, READ_JSON=True)
+    hidrocli.jobs.runner._reset_request_errors()
+    job = MagicMock()
+    job.ID      = 42
+    job.Status  = hidrocli.jobs.runner.JobConfig.Status.PENDING.value
+    job.Retries = 0
+    job.to_params.return_value = {}
+
+    hidrocli.jobs.runner.handle_job_request(
+        job, hidrocli.jobs.runner.JobConfig.Series.RAIN,
+        read_json=True, allow_api_fallback=False,
+    )
+
+    assert job.Status  == hidrocli.jobs.runner.JobConfig.Status.PENDING.value
+    assert job.Retries == 0
+    mock_queue.put.assert_not_called()
+    assert hidrocli.jobs.runner._request_error_count() == 0
+    assert mock_request.call_args.kwargs["allow_api_fallback"] is False
+
+
+@patch('hidrocli.jobs.runner._announce')
+@patch('hidrocli.jobs.runner.create_job_filters', return_value=[])
+@patch('hidrocli.jobs.runner.trigger_job')
+@patch('hidrocli.jobs.runner.count_job', side_effect=[10, 3])
+def test_trigger_jobs_cached_runs_cache_then_api(
+        mock_count, mock_trigger, mock_filters, mock_announce, monkeypatch):
+    """Cached runs process the cache first, then request only the misses."""
+
+    _set_config(monkeypatch, READ_JSON=True)
+
+    hidrocli.jobs.runner.trigger_jobs(
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, 0
+    )
+
+    assert mock_filters.call_args.args[1] == [
+        hidrocli.jobs.runner.JobConfig.Status.PENDING.value
+    ]
+    assert mock_trigger.call_count == 2
+    cache_call, api_call = mock_trigger.call_args_list
+
+    assert cache_call.args == (
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, [], 10
+    )
+    assert cache_call.kwargs == {
+        "read_json": True,
+        "allow_api_fallback": False,
+        "label": "Cache",
+    }
+    assert api_call.args == (
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, [], 3
+    )
+    assert api_call.kwargs == {"read_json": False, "label": "Request"}
+
+
+@patch('hidrocli.jobs.runner._announce')
+@patch('hidrocli.jobs.runner.create_job_filters', return_value=[])
+@patch('hidrocli.jobs.runner.trigger_job')
+@patch('hidrocli.jobs.runner.count_job', side_effect=[10, 0])
+def test_trigger_jobs_cached_skips_api_without_misses(
+        mock_count, mock_trigger, mock_filters, mock_announce, monkeypatch):
+    """A fully cached run does not start the API pass."""
+
+    _set_config(monkeypatch, READ_JSON=True)
+
+    hidrocli.jobs.runner.trigger_jobs(
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, 0
+    )
+
+    mock_trigger.assert_called_once()
+    assert mock_trigger.call_args.kwargs["read_json"] is True
+
+
+@patch('hidrocli.jobs.runner._announce')
+@patch('hidrocli.jobs.runner.create_job_filters', return_value=[])
+@patch('hidrocli.jobs.runner.trigger_job')
+@patch('hidrocli.jobs.runner.count_job', return_value=10)
+def test_trigger_jobs_cached_shutdown_skips_api(
+        mock_count, mock_trigger, mock_filters, mock_announce, monkeypatch):
+    """Interrupting the cache pass leaves the remaining jobs for the next run."""
+
+    import hidrocli.jobs.runner as runner
+
+    _set_config(monkeypatch, READ_JSON=True)
+    runner._reset_shutdown_state()
+
+    def stop_after_cache(*args, **kwargs):
+        runner._SHUTDOWN_EVENT.set()
+
+    mock_trigger.side_effect = stop_after_cache
+    try:
+        runner.trigger_jobs(runner.JobConfig.Series.RAIN, 0)
+    finally:
+        runner._reset_shutdown_state()
+
+    mock_trigger.assert_called_once()
+    assert mock_trigger.call_args.kwargs["read_json"] is True
+    assert any(
+        "skipping the API pass" in str(call)
+        for call in mock_announce.call_args_list
+    )
 
 
 def _writer_message(job_config, *, job=None, items=None, worker_time=0.0,
@@ -698,6 +1071,9 @@ def test_handle_job_request_passes_json_flags(
         "save_json": save_json,
         "json_dir":  "custom/json",
         "read_json": read_json,
+        "on_cache_hit": hidrocli.jobs.runner._record_cache_hit,
+        "on_cache_miss": hidrocli.jobs.runner._record_cache_miss,
+        "allow_api_fallback": True,
     }
 
 
