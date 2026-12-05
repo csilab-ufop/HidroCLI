@@ -215,6 +215,10 @@ class SeriesJobs(HidroJob):
             name='ck_series_jobs_window',
         ),
         Index('ix_series_jobs_recent', 'FromDate', 'ID'),
+        Index(
+            'ix_series_jobs_filter',
+            'HidroTable', 'Status', 'Retries', 'FromDate', 'ID',
+        ),
     )
 
     StationID = Column(BigInteger, nullable=False)
@@ -256,6 +260,10 @@ class TelemetryJobs(HidroJob):
     __table_args__ = (
         UniqueConstraint('StationID', 'Date', name='uq_telemetry_job'),
         Index('ix_telemetry_jobs_recent', 'Date', 'ID'),
+        Index(
+            'ix_telemetry_jobs_filter',
+            'HidroTable', 'Status', 'Retries', 'Date', 'ID',
+        ),
     )
 
     StationID = Column(BigInteger, nullable=False)

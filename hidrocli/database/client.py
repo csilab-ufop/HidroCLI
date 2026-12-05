@@ -34,76 +34,94 @@ from hidrocli.models.client import (
     ClientBase, Credentials, HidroJob, JobRecords, SeriesJobs,
     TelemetryJobs, Token,
 )
+from hidrocli.database.retry import retry_on_lock
 
 CLIENT_DB   = None
 
 JOB_RECORD_CHUNK = 4_000
 """Maximum mapping rows written by one SQLite upsert statement."""
 
+@retry_on_lock
 def count_client(model: ClientBase):
     """ Counts a given Model in Client Database. """
 
     client_session = CLIENT_DB.get_session()
-    count_model    = client_session.query(model).count()
-    client_session.close()
-    return count_model
+    try:
+        return client_session.query(model).count()
+    finally:
+        client_session.close()
 
 
+@retry_on_lock
 def insert_credentials(user_id, password):
     """ Insert an Credentials model entrie in Client Database. """
 
     credentials = Credentials(ID=user_id, Password=password)
     client_session = CLIENT_DB.get_session()
-    client_session.add(credentials)
-    client_session.commit()
-    client_session.close()
+    try:
+        client_session.add(credentials)
+        client_session.commit()
+    finally:
+        client_session.close()
 
 
 def check_credentials():
     return count_client(Credentials)
 
 
+@retry_on_lock
 def get_credentials() -> Credentials:
     """ Gets the first registered Credential on Client Database and returns it. """
 
     client_session = CLIENT_DB.get_session()
-    credentials    = client_session.query(Credentials).first()
-    client_session.close()
-    return credentials
+    try:
+        return client_session.query(Credentials).first()
+    finally:
+        client_session.close()
 
 
+@retry_on_lock
 def get_token_model() -> Token:
     """ Returns the first found Token on Client Database """
 
     client_session = CLIENT_DB.get_session()
-    token          = client_session.query(Token).first()
-    client_session.close()
-    return token
+    try:
+        return client_session.query(Token).first()
+    finally:
+        client_session.close()
 
 
+@retry_on_lock
 def add_token(client_id, token, expires):
     """ Add an Token to Client Database """
 
     client_session = CLIENT_DB.get_session()
-    client_session.add(Token(CredentialID=client_id, Token=token, Expires=expires))
-    client_session.commit()
-    client_session.close()
+    try:
+        client_session.add(
+            Token(CredentialID=client_id, Token=token, Expires=expires)
+        )
+        client_session.commit()
+    finally:
+        client_session.close()
 
 
+@retry_on_lock
 def update_token(RegistroID, new_token, new_expires):
     """ Updates an Token on Client Database """
 
     client_session = CLIENT_DB.get_session()
-    from sqlalchemy import update;
-    update_expression = (
-        update(Token).where(Token.RegistroID == RegistroID)
-        .values(Token=new_token, Expires=new_expires)
-    )
-    client_session.execute(update_expression)
-    client_session.commit()
-    client_session.close()
+    try:
+        update_expression = (
+            update(Token).where(Token.RegistroID == RegistroID)
+            .values(Token=new_token, Expires=new_expires)
+        )
+        client_session.execute(update_expression)
+        client_session.commit()
+    finally:
+        client_session.close()
 
 
+@retry_on_lock
 def upsert_job_records(records: List[dict]) -> int:
     """Insert or refresh the data-row mappings produced by jobs.
 
@@ -200,6 +218,7 @@ def create_job_filters(job_name: str, status: List[int], last_check: bool,
     return filters
 
 
+@retry_on_lock
 def reset_jobs(job_name: str, values: dict, statuses=(), stations=(),
                initial_date=None, final_date=None) -> int:
     """Update selected jobs, ignoring fields the job model does not have.
@@ -236,42 +255,51 @@ def reset_jobs(job_name: str, values: dict, statuses=(), stations=(),
         client_session.close()
 
     
+@retry_on_lock
 def count_job(job_name: str, filters: List[elements]) -> int:
     """ Counts jobs registered in Client Database. """
 
     client_session = CLIENT_DB.get_session()
-    model          = get_job_model(job_name)
-    count_job      = client_session.query(model).filter(*filters).count()
-    client_session.close()
-    return count_job
+    try:
+        model     = get_job_model(job_name)
+        return client_session.query(model).filter(*filters).count()
+    finally:
+        client_session.close()
 
 
+@retry_on_lock
 def count_job_by_status(job_name: str):
 
     client_session = CLIENT_DB.get_session()
-    model          = get_job_model(job_name)
-    count_jobs     = (client_session.query(model.Status, func.count(model.ID).label('count'))
-                      .filter(model.HidroTable == job_name)
-                      .group_by(model.Status).order_by(model.Status).all())
-    client_session.close()
-    return count_jobs
+    try:
+        model      = get_job_model(job_name)
+        return (client_session.query(
+                    model.Status, func.count(model.ID).label('count')
+                )
+                .filter(model.HidroTable == job_name)
+                .group_by(model.Status).order_by(model.Status).all())
+    finally:
+        client_session.close()
 
 
+@retry_on_lock
 def get_station_ids(job_name: str, stations=()) -> set:
     """ Return the station IDs that already have a job for ``job_name``. """
 
     client_session = CLIENT_DB.get_session()
-    model          = get_job_model(job_name)
-    query          = client_session.query(model.StationID).filter(
-        model.HidroTable == job_name
-    )
-    if stations:
-        query = query.filter(model.StationID.in_(stations))
-    station_ids = {row[0] for row in query.distinct()}
-    client_session.close()
-    return station_ids
+    try:
+        model = get_job_model(job_name)
+        query = client_session.query(model.StationID).filter(
+            model.HidroTable == job_name
+        )
+        if stations:
+            query = query.filter(model.StationID.in_(stations))
+        return {row[0] for row in query.distinct()}
+    finally:
+        client_session.close()
 
 
+@retry_on_lock
 def get_telemetry_job_keys(job_name: str, station_ids):
     """Return ``{(StationID, date): (ID, Range)}`` for the given stations."""
 
@@ -299,6 +327,7 @@ def get_telemetry_job_keys(job_name: str, station_ids):
     }
 
 
+@retry_on_lock
 def get_telemetry_job_bounds(job_name: str, station_ids):
     """Return ``{StationID: latest Date}`` for the given telemetry stations."""
 
@@ -325,18 +354,52 @@ def insert_jobs(jobs: List[HidroJob]) -> None:
     """ Insert a list of Jobs into Client Database. """
 
     client_session = CLIENT_DB.get_session()
-    client_session.add_all(jobs)
-    client_session.commit()
-    client_session.close()
+    try:
+        client_session.add_all(jobs)
+        client_session.commit()
+    finally:
+        client_session.close()
 
 
+@retry_on_lock
 def update_jobs(jobs: List[HidroJob], job_name: str) -> None:
     """ Updates a list of Jobs. """
 
     client_session = CLIENT_DB.get_session()
-    client_session.bulk_update_mappings(get_job_model(job_name), jobs)
-    client_session.commit()
-    client_session.close()
+    try:
+        client_session.bulk_update_mappings(get_job_model(job_name), jobs)
+        client_session.commit()
+    finally:
+        client_session.close()
+
+
+@retry_on_lock
+def _fetch_job_page(model, filters, date_column, last_date, last_id,
+                    chunk_size):
+    """Fetch one keyset page of jobs, retrying transient locks."""
+
+    client_session = CLIENT_DB.get_session()
+    try:
+        query = client_session.query(model).filter(*filters)
+        if date_column is not None:
+            if last_date is not None:
+                query = query.filter(or_(
+                    date_column < last_date,
+                    and_(
+                        date_column == last_date,
+                        model.ID < last_id,
+                    ),
+                ))
+            query = query.order_by(date_column.desc(), model.ID.desc())
+        else:
+            query = query.filter(model.ID > last_id).order_by(model.ID)
+
+        chunk = query.limit(chunk_size).all()
+        for job in chunk:
+            client_session.expunge(job)
+        return chunk
+    finally:
+        client_session.close()
 
 
 def iter_jobs(job_name: str, filters: List[elements], chunk_size: int = 1000,
@@ -363,32 +426,13 @@ def iter_jobs(job_name: str, filters: List[elements], chunk_size: int = 1000,
     last_date  = None
 
     while True:
-        client_session = CLIENT_DB.get_session()
-        try:
-            query = client_session.query(model).filter(*filters)
+        chunk = _fetch_job_page(
+            model, filters, date_column, last_date, last_id, chunk_size,
+        )
+        if chunk:
+            last_id = chunk[-1].ID
             if date_column is not None:
-                if last_date is not None:
-                    query = query.filter(or_(
-                        date_column < last_date,
-                        and_(
-                            date_column == last_date,
-                            model.ID < last_id,
-                        ),
-                    ))
-                query = query.order_by(date_column.desc(), model.ID.desc())
-            else:
-                query = query.filter(model.ID > last_id).order_by(model.ID)
-
-            chunk = query.limit(chunk_size).all()
-            for job in chunk:
-                client_session.expunge(job)
-            if chunk:
-                last_id = chunk[-1].ID
-                if date_column is not None:
-                    last_date = getattr(chunk[-1], date_column.key)
-        finally:
-            client_session.close()
-
+                last_date = getattr(chunk[-1], date_column.key)
         if not chunk:
             return
         yield from chunk
@@ -423,6 +467,7 @@ def insert_jobs_bulk(jobs: List[HidroJob]) -> None:
     _insert_job_mappings(jobs[0].HidroTable, [_job_to_mapping(job) for job in jobs])
 
 
+@retry_on_lock
 def _insert_job_mappings(job_name: str, mappings: List[dict]) -> None:
     """Insert a chunk of job mappings without creating ORM instances."""
 
@@ -438,6 +483,7 @@ def _insert_job_mappings(job_name: str, mappings: List[dict]) -> None:
         client_session.close()
 
 
+@retry_on_lock
 def update_job_mappings(job_name: str, mappings: List[dict]) -> None:
     """Update a chunk of job mappings; every mapping needs its primary key."""
 

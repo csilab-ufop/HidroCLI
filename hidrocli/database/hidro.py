@@ -36,6 +36,7 @@ from hidrocli.models.hidro import (
 HIDRO_DB = None
 
 from hidrocli.database import get_hidro_model, get_verify_keys, get_station_periods
+from hidrocli.database.retry import retry_on_lock
 
 _DATE_FORMATS = ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%H:%M:%S")
 
@@ -114,11 +115,13 @@ def insert_hidro(collection: List[HidroBase], expire = True) -> List[HidroBase]:
     """ Insert a list of Hidro ORM Model into Hidro Database"""
 
     hidro_session = HIDRO_DB.get_session()
-    hidro_session.expire_on_commit = expire
-    hidro_session.add_all(collection)
-    hidro_session.flush()
-    hidro_session.commit()
-    hidro_session.close()
+    try:
+        hidro_session.expire_on_commit = expire
+        hidro_session.add_all(collection)
+        hidro_session.flush()
+        hidro_session.commit()
+    finally:
+        hidro_session.close()
     return collection
 
 
@@ -128,15 +131,20 @@ def make_vertical_cross_section(item: dict, parent_id: int):
     return VerticalCrossSection.from_json(item, parent_id)
 
 
+@retry_on_lock
 def get_states() -> State:
     """ Returns registered States in Hidro Database. """
 
     hidro_session = HIDRO_DB.get_session()
-    states = hidro_session.query(State).filter(State.CodigoIBGE.isnot(None)).all()
-    hidro_session.close()
-    return states
+    try:
+        return hidro_session.query(State).filter(
+            State.CodigoIBGE.isnot(None)
+        ).all()
+    finally:
+        hidro_session.close()
 
 
+@retry_on_lock
 def get_period(model_name: str, only_code=False, with_null_end_date=False,
                cutoff=None):
     """ Return stations with initial and final periods for a given table.
@@ -149,11 +157,13 @@ def get_period(model_name: str, only_code=False, with_null_end_date=False,
         model_name, only_code, with_null_end_date, cutoff,
     )
     hidro_session = HIDRO_DB.get_session()
-    period_data = hidro_session.execute(statement)
-    hidro_session.close()
-    return period_data
+    try:
+        return hidro_session.execute(statement)
+    finally:
+        hidro_session.close()
 
 
+@retry_on_lock
 def get_telemetry_stations(station_codes=None):
     """Return stations that have an inventory telemetry period.
 
@@ -163,19 +173,20 @@ def get_telemetry_stations(station_codes=None):
     """
 
     hidro_session = HIDRO_DB.get_session()
-    query = hidro_session.query(
-        Station.Codigo,
-        Station.PeriodoTelemetricaInicio,
-        Station.PeriodoTelemetricaFim,
-    ).filter(
-        Station.PeriodoTelemetricaInicio.isnot(None),
-    )
-    if station_codes:
-        station_codes = [int(code) for code in station_codes]
-        query = query.filter(Station.Codigo.in_(station_codes))
-    rows = query.all()
-    hidro_session.close()
-    return rows
+    try:
+        query = hidro_session.query(
+            Station.Codigo,
+            Station.PeriodoTelemetricaInicio,
+            Station.PeriodoTelemetricaFim,
+        ).filter(
+            Station.PeriodoTelemetricaInicio.isnot(None),
+        )
+        if station_codes:
+            station_codes = [int(code) for code in station_codes]
+            query = query.filter(Station.Codigo.in_(station_codes))
+        return query.all()
+    finally:
+        hidro_session.close()
 
 
 def normalize_periods(period_pairs, today=None):
@@ -335,6 +346,7 @@ def _existing_key_rows(model, verify_keys, chunk, session):
     return found
 
 
+@retry_on_lock
 def upsert_items(job_name: str, items) -> int:
     """Insert or update ``items`` for the job's Hidro model.
 
@@ -402,6 +414,7 @@ def upsert_items(job_name: str, items) -> int:
     return len(new_entries)
 
 
+@retry_on_lock
 def get_registro_ids(job_name: str, items):
     """Return the local ``RegistroID`` for items already written to Hidro DB.
 
@@ -435,6 +448,7 @@ def get_registro_ids(job_name: str, items):
     ]
 
 
+@retry_on_lock
 def get_qual_agua_ids(items):
     """Return existing QualAgua ``(station, date) -> RegistroID`` mappings."""
 

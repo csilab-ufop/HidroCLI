@@ -73,3 +73,22 @@ def test_get_session_returns_session(db_connection):
     session = db_connection.get_session()
     assert session is not None
     session.close()
+
+
+def test_writable_connection_uses_wal(tmp_path):
+    """Writable connections use WAL and a long busy timeout."""
+
+    from sqlalchemy import text
+
+    path = str(tmp_path / "client.db")
+    connection = DatabaseConnection(path, DatabaseType.CLIENT)
+    try:
+        with connection.engine.connect() as conn:
+            assert conn.execute(
+                text("PRAGMA journal_mode")
+            ).scalar() == "wal"
+            assert conn.execute(
+                text("PRAGMA busy_timeout")
+            ).scalar() >= 30_000
+    finally:
+        connection.close()

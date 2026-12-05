@@ -844,3 +844,44 @@ def test_create_job_filters_uses_telemetry_date_column(client_db):
         session.close()
 
     assert dates == [datetime(2020, 1, 1)]
+
+
+def test_update_jobs_closes_session_when_commit_fails(monkeypatch):
+    """A failed job write must release its SQLite lock before retrying."""
+
+    import hidrocli.database.client as client_module
+    import hidrocli.database.retry as retry_module
+    from sqlalchemy.exc import OperationalError
+
+    class FakeSession:
+        def __init__(self):
+            self.closed = False
+
+        def bulk_update_mappings(self, *args, **kwargs):
+            pass
+
+        def commit(self):
+            raise OperationalError(
+                "UPDATE", {}, Exception("database is locked")
+            )
+
+        def close(self):
+            self.closed = True
+
+    sessions = []
+
+    class FakeDB:
+        def get_session(self):
+            session = FakeSession()
+            sessions.append(session)
+            return session
+
+    monkeypatch.setattr(client_module, "CLIENT_DB", FakeDB())
+    monkeypatch.setattr(client_module, "get_job_model", lambda name: object())
+    monkeypatch.setattr(retry_module.time, "sleep", lambda seconds: None)
+
+    with pytest.raises(OperationalError):
+        client_module.update_jobs([], "Chuvas")
+
+    assert len(sessions) == retry_module.LOCK_ATTEMPTS
+    assert all(session.closed for session in sessions)

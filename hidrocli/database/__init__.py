@@ -22,7 +22,9 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-from sqlalchemy     import create_engine, UniqueConstraint
+import logging
+
+from sqlalchemy     import create_engine, event, UniqueConstraint
 from sqlalchemy.orm import sessionmaker, Session
 
 from enum import StrEnum
@@ -40,6 +42,35 @@ from hidrocli.models.hidro import (
     VerticalCrossSection, FlowRate, Telemetry,
 )
 
+logger = logging.getLogger(__name__)
+
+SQLITE_BUSY_TIMEOUT_SECONDS = 30
+"""Seconds a connection waits for a locked database before failing."""
+
+
+def _enable_wal(engine) -> None:
+    """Use WAL and a longer busy timeout on writable SQLite connections."""
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute(
+                f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_SECONDS * 1000}"
+            )
+            try:
+                mode = cursor.execute("PRAGMA journal_mode=WAL").fetchone()
+            except Exception as exc:
+                logger.warning(f"[DB] could not enable WAL: {exc}")
+                return
+            if mode and str(mode[0]).lower() != "wal":
+                logger.warning(
+                    f"[DB] WAL not enabled; journal_mode={mode[0]}"
+                )
+        finally:
+            cursor.close()
+
+
 class DatabaseType(StrEnum):
     """
     Enum to name databases
@@ -52,7 +83,15 @@ class DatabaseConnection:
     """ Class to hold database engine."""
 
     def __init__(self, dbq: str, db_type: DatabaseType):
-        self.engine  = create_engine(f"sqlite:///{dbq}", echo=False)
+        self.engine = create_engine(
+            f"sqlite:///{dbq}",
+            echo=False,
+            connect_args={
+                "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
+                "check_same_thread": False,
+            },
+        )
+        _enable_wal(self.engine)
         self.Session = sessionmaker(bind=self.engine)
         self.type    = db_type
 
