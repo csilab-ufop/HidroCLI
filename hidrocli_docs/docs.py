@@ -113,7 +113,6 @@ reference and time-series data.
 ```mermaid
 stateDiagram-v2
     [*] --> PENDING
-    [*] --> CORRUPTED: invalid planning dates
     PENDING --> COMPLETED: rows written
     PENDING --> EMPTY: success, no items
     PENDING --> FAILED: validation or request error
@@ -125,12 +124,11 @@ stateDiagram-v2
     COMPLETED --> [*]
     EMPTY --> [*]
     INVALID --> [*]
-    CORRUPTED --> [*]
 ```
 
 `FAILED` jobs are retried on later runs while `Retries` is below the limit.
-`EMPTY` means the API succeeded but returned no items. `INVALID` and `CORRUPTED`
-are terminal planning/response failures.
+`EMPTY` means the API succeeded but returned no items. `INVALID` is the
+terminal API rejection status.
 
 ## Module dependency map
 
@@ -149,9 +147,8 @@ of the runtime path.
 | `1` | `PENDING` | Waiting to be requested. |
 | `2` | `FAILED` | Request, validation, or write failure; retried while below the retry limit. |
 | `3` | `INVALID` | The API rejected the request; terminal. |
-| `4` | `CORRUPTED` | Invalid planning dates; terminal. |
-| `5` | `COMPLETED` | Rows were written successfully. |
-| `6` | `EMPTY` | The API succeeded but returned no items. |
+| `4` | `COMPLETED` | Rows were written successfully. |
+| `5` | `EMPTY` | The API succeeded but returned no items. |
 
 ## Storage layout
 

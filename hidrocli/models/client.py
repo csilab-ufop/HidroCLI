@@ -47,9 +47,8 @@ class JobStatus(Enum):
     PENDING   = 1
     FAILED    = 2
     INVALID   = 3
-    CORRUPTED = 4
-    COMPLETED = 5
-    EMPTY     = 6
+    COMPLETED = 4
+    EMPTY     = 5
 
 
 class BaseTables(StrEnum):

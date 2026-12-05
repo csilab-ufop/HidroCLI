@@ -396,10 +396,7 @@ def test_count_jobs_by_status(client_db, job_type, jobs, request):
     insert_jobs(jobs)
     for index, table in enumerate(hidro_tables):
         result = count_job_by_status(table)
-        if (index == 3):
-            assert result == []
-        else:
-            assert result == [(index+1, 1)]
+        assert result == [(index+1, 1)]
 
 
 @pytest.mark.parametrize("job_type, jobs", [

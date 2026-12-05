@@ -31,7 +31,7 @@ from sqlalchemy.sql              import elements
 from typing import List
 
 from hidrocli.models.client import (
-    ClientBase, Credentials, HidroJob, JobRecords, JobStatus, SeriesJobs,
+    ClientBase, Credentials, HidroJob, JobRecords, SeriesJobs,
     TelemetryJobs, Token,
 )
 
@@ -251,7 +251,7 @@ def count_job_by_status(job_name: str):
     client_session = CLIENT_DB.get_session()
     model          = get_job_model(job_name)
     count_jobs     = (client_session.query(model.Status, func.count(model.ID).label('count'))
-                      .filter(model.HidroTable == job_name, model.Status != JobStatus.CORRUPTED.value)
+                      .filter(model.HidroTable == job_name)
                       .group_by(model.Status).order_by(model.Status).all())
     client_session.close()
     return count_jobs
