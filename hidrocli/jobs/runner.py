@@ -83,6 +83,10 @@ SERIES_RETRY_DEPTH = 3
 """Additional same-run retry passes after the first series scheduling pass."""
 
 
+BACKFILL_FILTER_DAYS = 365
+"""Windows older than this use the read-date filter for historical backfill."""
+
+
 PROGRESS_INTERVAL = 10.0
 """Seconds between progress lines emitted by the writer thread."""
 
@@ -362,6 +366,29 @@ def _as_datetime(value, override=None):
         except ValueError:
             pass
     return value
+
+
+def _request_filter(job: HidroJob) -> str:
+    """Return the API date filter for one job.
+
+    Historical windows use ``DATA_LEITURA`` so backfill does not depend on
+    when a record was last updated. Recent windows keep the configured filter,
+    which is normally ``DATA_ULTIMA_ATUALIZACAO`` and can catch corrections.
+    """
+
+    if isinstance(job, SeriesJobs):
+        window_start = job.FromDate
+    elif isinstance(job, TelemetryJobs):
+        window_start = job.Date
+    else:
+        return CONFIG.FILTER
+
+    if window_start is None:
+        return CONFIG.FILTER
+    cutoff = datetime.now() - timedelta(days=BACKFILL_FILTER_DAYS)
+    if window_start < cutoff:
+        return "DATA_LEITURA"
+    return CONFIG.FILTER
 
 
 TELEMETRY_RANGES = {
@@ -889,7 +916,11 @@ def process_period(station_code, start_date, end_date, job_config):
             next_year = current_year.replace(year=current_year.year + 1, day=28)
         if next_year > end_date:
             next_year = end_date
-        windows.append((current_year, next_year))
+        job_end = (
+            next_year - timedelta(days=1)
+            if next_year < end_date else next_year
+        )
+        windows.append((current_year, job_end))
         current_year = next_year
     if not windows:
         windows.append((start_date, end_date))
@@ -1238,6 +1269,8 @@ def _process_success(job: HidroJob, job_config: JobConfig, items):
             job.Status = JobConfig.Status.EMPTY.value
             if isinstance(job_config, JobConfig.Base):
                 job.LastCheck = datetime.now()
+            elif isinstance(job, TelemetryJobs):
+                job.LastCheck = datetime.now()
             return items
 
         job.Status = JobConfig.Status.COMPLETED.value
@@ -1245,6 +1278,8 @@ def _process_success(job: HidroJob, job_config: JobConfig, items):
             case JobConfig.Base():
                 job.LastCheck = datetime.now()
             case JobConfig.Series() | JobConfig.Telemetry():
+                if isinstance(job, TelemetryJobs):
+                    job.LastCheck = datetime.now()
                 items = validate_series_items(job, job_config, items)
                 if items and isinstance(job_config, JobConfig.Series):
                     items = validate_series_items_date(job, job_config, items)
@@ -1272,7 +1307,7 @@ def handle_job_request(job: HidroJob, job_config: JobConfig) -> None:
             limiter.acquire()
         try:
             success, items = request_job_data(
-                job_config, token, job.to_params(CONFIG.FILTER),
+                job_config, token, job.to_params(_request_filter(job)),
                 save_json = CONFIG.SAVE_JSON,
                 json_dir  = CONFIG.JSON_DIR,
                 read_json = CONFIG.READ_JSON,

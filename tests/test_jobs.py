@@ -1215,7 +1215,7 @@ def test_process_period_never_exceeds_one_year(monkeypatch, start, end):
         for job in jobs
     )
     for previous, current in zip(jobs, jobs[1:]):
-        assert previous.ToDate == current.FromDate
+        assert previous.ToDate + timedelta(days=1) == current.FromDate
     assert jobs[0].FromDate == start
     assert jobs[-1].ToDate == min(end, datetime(2026, 11, 27))
 
@@ -1539,6 +1539,41 @@ def test_trigger_jobs_stops_at_retry_depth(mock_count, mock_trigger,
     assert "remain pending/failed after" in caplog.text
 
 
+def test_request_filter_uses_read_date_for_old_windows(monkeypatch):
+    import hidrocli.jobs.runner as runner
+
+    _set_config(monkeypatch, FILTER="DATA_ULTIMA_ATUALIZACAO")
+    now = datetime.now()
+
+    old_rain = runner.SeriesJobs(
+        HidroTable="Chuvas",
+        StationID=1,
+        FromDate=now - timedelta(days=400),
+        ToDate=now - timedelta(days=300),
+        Status=1,
+    )
+    recent_rain = runner.SeriesJobs(
+        HidroTable="Chuvas",
+        StationID=1,
+        FromDate=now - timedelta(days=30),
+        ToDate=now,
+        Status=1,
+    )
+    old_telemetry = runner.TelemetryJobs(
+        HidroTable="Telemetria",
+        StationID=1,
+        Date=now - timedelta(days=400),
+        Range="DIAS_30",
+        Status=1,
+    )
+    base_job = MagicMock()
+
+    assert runner._request_filter(old_rain) == "DATA_LEITURA"
+    assert runner._request_filter(recent_rain) == "DATA_ULTIMA_ATUALIZACAO"
+    assert runner._request_filter(old_telemetry) == "DATA_LEITURA"
+    assert runner._request_filter(base_job) == "DATA_ULTIMA_ATUALIZACAO"
+
+
 def test_process_period_caps_future_end():
     future = datetime.now() + timedelta(days=365)
     jobs = hidrocli.jobs.runner.process_period(
@@ -1562,7 +1597,7 @@ def test_process_period_creates_yearly_windows():
     )
 
     assert [(job.FromDate, job.ToDate) for job in jobs] == [
-        (datetime(2020, 6, 1), datetime(2021, 6, 1)),
+        (datetime(2020, 6, 1), datetime(2021, 5, 31)),
         (datetime(2021, 6, 1), datetime(2022, 1, 1)),
     ]
 

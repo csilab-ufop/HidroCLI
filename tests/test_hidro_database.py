@@ -244,6 +244,33 @@ def test_upsert_items_keeps_distinct_discharge_measurements(hidro_db):
         session.close()
 
 
+def test_upsert_items_matches_nullable_key_fields(hidro_db):
+    """An existing row with NULL key values is updated, not duplicated."""
+
+    item = {
+        "codigoestacao":     1,
+        "Data_Hora_Dado":    datetime(2024, 1, 1),
+        "Nivel_Consistencia": 1,
+        "Profundidade (m)":  None,
+        "Area_Molhada (m2)": None,
+        "Cota (cm)":         2039.0,
+        "Largura (m)":       None,
+        "Vazao (m3/s)":      55755.0,
+        "Vel_Media (m/s)":   None,
+    }
+
+    assert upsert_items(
+        "ResumoDescarga",
+        normalize_items("ResumoDescarga", [dict(item)]),
+    ) == 1
+    assert upsert_items(
+        "ResumoDescarga",
+        normalize_items("ResumoDescarga", [dict(item)]),
+    ) == 0
+
+    assert _count_rows(DischargeMeasurement) == 1
+
+
 def test_write_data_reuses_existing_qual_agua_registro_id(hidro_db):
     item = {
         "codigoestacao":  1,

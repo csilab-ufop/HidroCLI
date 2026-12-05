@@ -291,6 +291,50 @@ def _row_mapping(model, item):
     }
 
 
+def _existing_key_rows(model, verify_keys, chunk, session):
+    """Return ``{key_tuple: RegistroID}`` using NULL-safe key matching.
+
+    SQL ``IN`` does not match NULL values, so columns that contain a NULL in
+    any item are omitted from the broad lookup. The returned rows are then
+    matched against the full key tuple in Python, where ``None == None``.
+    """
+
+    key_columns = [getattr(model, key) for key in verify_keys]
+    filters = []
+    for key in verify_keys:
+        values = [item.get(key) for item in chunk]
+        if any(value is None for value in values):
+            continue
+        filters.append(getattr(model, key).in_(values))
+
+    if filters:
+        rows = (
+            session.query(model.RegistroID, *key_columns)
+            .filter(*filters)
+            .all()
+        )
+        return {tuple(row[1:]): row[0] for row in rows}
+
+    # Fallback for chunks where every candidate key column has a NULL.
+    found = {}
+    for item in chunk:
+        conditions = []
+        for key in verify_keys:
+            value = item.get(key)
+            column = getattr(model, key)
+            conditions.append(
+                column.is_(None) if value is None else column == value
+            )
+        row = (
+            session.query(model.RegistroID)
+            .filter(*conditions)
+            .first()
+        )
+        if row is not None:
+            found[tuple(item.get(key) for key in verify_keys)] = row[0]
+    return found
+
+
 def upsert_items(job_name: str, items) -> int:
     """Insert or update ``items`` for the job's Hidro model.
 
@@ -313,7 +357,6 @@ def upsert_items(job_name: str, items) -> int:
     mapping_chunk = max(1, 200_000 // max(1, len(table.columns)))
     chunk_size    = min(select_chunk, mapping_chunk)
 
-    key_columns   = [getattr(model, key) for key in verify_keys]
     new_entries   = []
     processed     = set()
 
@@ -321,18 +364,9 @@ def upsert_items(job_name: str, items) -> int:
         for start in range(0, len(items), chunk_size):
             chunk = items[start:start + chunk_size]
 
-            filters = [
-                getattr(model, attr).in_(
-                    [item.get(attr) for item in chunk]
-                )
-                for attr in verify_keys
-            ]
-            rows = (
-                hidro_session.query(model.RegistroID, *key_columns)
-                .filter(*filters)
-                .all()
+            existing = _existing_key_rows(
+                model, verify_keys, chunk, hidro_session,
             )
-            existing = {tuple(row[1:]): row[0] for row in rows}
 
             updates = []
             for item in chunk:
@@ -381,7 +415,6 @@ def get_registro_ids(job_name: str, items):
     model       = get_hidro_model(job_name)
     verify_keys = get_verify_keys(job_name)
     key_names   = list(verify_keys)
-    key_columns = [getattr(model, key) for key in verify_keys]
 
     select_chunk = max(1, 20_000 // max(1, len(key_names)))
     found        = {}
@@ -389,19 +422,10 @@ def get_registro_ids(job_name: str, items):
     hidro_session = HIDRO_DB.get_session()
     try:
         for start in range(0, len(items), select_chunk):
-            chunk   = items[start:start + select_chunk]
-            filters = [
-                getattr(model, attr).in_(
-                    [item.get(attr) for item in chunk]
-                )
-                for attr in verify_keys
-            ]
-            rows = (
-                hidro_session.query(model.RegistroID, *key_columns)
-                .filter(*filters)
-                .all()
-            )
-            found.update({tuple(row[1:]): row[0] for row in rows})
+            chunk = items[start:start + select_chunk]
+            found.update(_existing_key_rows(
+                model, verify_keys, chunk, hidro_session,
+            ))
     finally:
         hidro_session.close()
 
