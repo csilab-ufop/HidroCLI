@@ -1461,6 +1461,67 @@ def test_is_sql_grammar():
     )
 
 
+def test_response_detail_includes_status_and_body():
+    response = MagicMock(status_code=417)
+    response.json.return_value = {
+        "status": "EXPECTATION_FAILED",
+        "code": 417,
+        "message": "upstream proxy rejected the request",
+    }
+
+    detail = hidrocli.jobs.runner._response_detail(response)
+
+    assert "status=417" in detail
+    assert "EXPECTATION_FAILED" in detail
+    assert "upstream proxy rejected" in detail
+
+
+def test_response_detail_falls_back_to_text():
+    response = MagicMock(status_code=417)
+    response.json.side_effect = ValueError("no json")
+    response.text = "plain text failure"
+
+    detail = hidrocli.jobs.runner._response_detail(response)
+
+    assert "status=417" in detail
+    assert "plain text failure" in detail
+
+
+@patch('hidrocli.jobs.runner.write_queue')
+@patch('hidrocli.jobs.runner.request_job_data', side_effect=_http_error(417, {
+    "status": "EXPECTATION_FAILED",
+    "code": 417,
+    "message": "upstream proxy rejected the request",
+}))
+@patch('hidrocli.jobs.runner.get_token', return_value="token")
+def test_handle_job_request_logs_full_unhandled_http_error(
+        mock_token, mock_request, mock_queue, caplog):
+    """An unhandled HTTP error logs the job context and response body."""
+
+    job = hidrocli.jobs.runner.TelemetryJobs(
+        HidroTable="Telemetria",
+        StationID=81315000,
+        Date=datetime(2024, 10, 28),
+        Range="DIAS_30",
+        Status=hidrocli.jobs.runner.JobConfig.Status.PENDING.value,
+        Retries=0,
+    )
+    job.ID = 42
+
+    with caplog.at_level(logging.ERROR):
+        hidrocli.jobs.runner.handle_job_request(
+            job, hidrocli.jobs.runner.JobConfig.Telemetry.TELEMETRY
+        )
+
+    assert "unhandled HTTP error" in caplog.text
+    assert "status=417" in caplog.text
+    assert "upstream proxy rejected the request" in caplog.text
+    assert "station=81315000" in caplog.text
+    assert "date=2024-10-28" in caplog.text
+    assert job.Status == hidrocli.jobs.runner.JobConfig.Status.FAILED.value
+    assert job.Retries == 1
+
+
 def test_filter_cross_section_returns_empty_without_ana_id():
     items = [{"codigoestacao": 1}]
 

@@ -26,6 +26,7 @@
 Provides routines to request and sync data on database.
 """
 
+import json
 import logging, os, random, signal, sys, time
 logger = logging.getLogger(__name__)
 
@@ -1687,6 +1688,53 @@ def _is_sql_grammar(response) -> bool:
             and "SQLGrammarException" in str(body.get("message", "")))
 
 
+HTTP_ERROR_BODY_LIMIT = 4000
+"""Maximum response-body characters printed for an unhandled HTTP error."""
+
+
+def _response_detail(response, limit=HTTP_ERROR_BODY_LIMIT) -> str:
+    """Return a compact status and body description for an HTTP response."""
+
+    if response is None:
+        return "no response"
+
+    status = getattr(response, "status_code", "unknown")
+    try:
+        body = response.json()
+    except Exception:
+        body = None
+
+    if body is not None:
+        try:
+            text = json.dumps(body, ensure_ascii=False, default=str)
+        except Exception:
+            text = str(body)
+    else:
+        try:
+            text = response.text
+        except Exception:
+            text = str(response)
+
+    text = " ".join(str(text).split())
+    if len(text) > limit:
+        text = f"{text[:limit]}... ({len(text)} chars)"
+    return f"status={status} body={text}"
+
+
+def _job_description(job: HidroJob) -> str:
+    """Return the station/window fields that identify a series or telemetry job."""
+
+    if isinstance(job, SeriesJobs):
+        return (
+            f"station={job.StationID} window={job.FromDate}..{job.ToDate}"
+        )
+    if isinstance(job, TelemetryJobs):
+        return (
+            f"station={job.StationID} date={job.Date} range={job.Range}"
+        )
+    return ""
+
+
 def _throttle() -> None:
     """Slow the request pool after the API rejects or rate-limits a request."""
 
@@ -1727,7 +1775,11 @@ def _handle_http_error(job: HidroJob, job_config: JobConfig, e) -> bool:
         logger.verbose(f"[WORKER JOB {job.ID}]: {job_config} invalid: {e}")
         job.Status = JobConfig.Status.INVALID.value
     else:
-        logger.error(f"[WORKER JOB {job.ID}]: unhandled HTTP error: {e}")
+        logger.error(
+            f"[WORKER JOB {job.ID}] {job_config} "
+            f"{_job_description(job)}: unhandled HTTP error: "
+            f"{_response_detail(e.response)}"
+        )
         _mark_failed(job, job_config)
     return False
 
