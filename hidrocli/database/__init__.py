@@ -23,9 +23,14 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 import logging
+import sqlite3
+
+from contextlib import contextmanager
+from urllib.parse import quote
 
 from sqlalchemy     import create_engine, event, UniqueConstraint
 from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.pool import NullPool
 
 from enum import StrEnum
 from pathlib import Path
@@ -80,23 +85,61 @@ class DatabaseType(StrEnum):
     CLIENT = "Client"
 
 class DatabaseConnection:
-    """ Class to hold database engine."""
+    """ Class to hold database engine.
 
-    def __init__(self, dbq: str, db_type: DatabaseType):
-        self.engine = create_engine(
-            f"sqlite:///{dbq}",
-            echo=False,
-            connect_args={
-                "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
-                "check_same_thread": False,
-            },
-        )
-        _enable_wal(self.engine)
+    Pass ``read_only=True`` to open an existing SQLite file through a
+    ``mode=ro`` URI. Missing files raise ``FileNotFoundError`` instead of being
+    created, and the connection cannot write.
+    """
+
+    def __init__(self, dbq: str, db_type: DatabaseType, *,
+                 read_only: bool = False):
+        self.type      = db_type
+        self.read_only = read_only
+
+        if read_only:
+            path = Path(dbq).expanduser().resolve()
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            uri = f"file:{quote(path.as_posix())}?mode=ro"
+
+            def _connect():
+                return sqlite3.connect(
+                    uri, uri=True, check_same_thread=False, timeout=30
+                )
+
+            self.engine = create_engine(
+                "sqlite://", creator=_connect, poolclass=NullPool
+            )
+        else:
+            self.engine = create_engine(
+                f"sqlite:///{dbq}",
+                echo=False,
+                connect_args={
+                    "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
+                    "check_same_thread": False,
+                },
+            )
+            _enable_wal(self.engine)
+
         self.Session = sessionmaker(bind=self.engine)
-        self.type    = db_type
 
         from hidrocli.database.diagnostics import install_database_hooks
         install_database_hooks(self.engine, db_type.value)
+
+    @contextmanager
+    def session(self):
+        session = self.Session()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
 
     def get_session(self) -> Session:
         return self.Session()

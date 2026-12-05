@@ -92,3 +92,63 @@ def test_writable_connection_uses_wal(tmp_path):
             ).scalar() >= 30_000
     finally:
         connection.close()
+
+
+def test_read_only_connection_reads_and_rejects_writes(tmp_path):
+    """A read-only connection can query but cannot commit changes."""
+
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+    from hidrocli.models.client import ClientBase
+
+    path = str(tmp_path / "client.db")
+    writer = DatabaseConnection(path, DatabaseType.CLIENT)
+    ClientBase.metadata.create_all(writer.engine)
+    writer.close()
+
+    connection = DatabaseConnection(path, DatabaseType.CLIENT, read_only=True)
+    try:
+        with connection.session() as session:
+            count = session.execute(
+                text("SELECT count(*) FROM Credentials")
+            ).scalar()
+            assert count == 0
+
+        with pytest.raises(OperationalError):
+            with connection.session() as session:
+                session.execute(text(
+                    "INSERT INTO Credentials (ID, Password) "
+                    "VALUES ('user', 'password')"
+                ))
+                session.commit()
+    finally:
+        connection.close()
+
+
+def test_read_only_missing_file_raises(tmp_path):
+    """Read-only mode must not create a missing database file."""
+
+    path = tmp_path / "missing.db"
+    with pytest.raises(FileNotFoundError):
+        DatabaseConnection(str(path), DatabaseType.CLIENT, read_only=True)
+    assert not path.exists()
+
+
+def test_connection_context_manager(tmp_path):
+    """DatabaseConnection and session work as context managers."""
+
+    from sqlalchemy import text
+
+    path = str(tmp_path / "client.db")
+    with DatabaseConnection(path, DatabaseType.CLIENT) as connection:
+        with connection.session() as session:
+            assert session.execute(text("SELECT 1")).scalar() == 1
+
+
+def test_read_only_is_keyword_only(tmp_path):
+    """A positional third argument must not silently enable read-only."""
+
+    with pytest.raises(TypeError):
+        DatabaseConnection(
+            str(tmp_path / "client.db"), DatabaseType.CLIENT, True
+        )
