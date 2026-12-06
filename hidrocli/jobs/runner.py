@@ -46,7 +46,8 @@ from hidrocli.database import (
 
 from hidrocli.database.client import (
     add_token, count_client, count_job, count_job_by_status,
-    create_job_filters, get_credentials, get_job_model, get_station_ids,
+    create_job_filters, get_credentials, get_job_model, get_job_windows,
+    get_jobs_by_station, get_station_ids,
     get_telemetry_job_bounds, get_telemetry_job_keys, get_token_model,
     insert_jobs, insert_jobs_bulk, iter_jobs, reset_jobs,
     update_job_mappings, update_jobs, update_token, upsert_job_records,
@@ -1374,17 +1375,25 @@ def update_series_job_windows(job_config: JobConfig, stations_data,
             desired.setdefault(station, []).extend(
                 process_period(station, from_date, to_date, job_config)
             )
-        filters = create_job_filters(
-            job_config, [], False, stations=list(desired)
-        )
-        by_station = {}
-        for job in iter_jobs(job_config, filters, chunk_size):
-            by_station.setdefault(job.StationID, []).append(job)
 
+        existing = get_job_windows(job_config, list(desired))
+        pending_stations = sorted({
+            station for station, jobs in desired.items()
+            if any(
+                (station, job.FromDate, job.ToDate) not in existing
+                for job in jobs
+            )
+        })
+        if not pending_stations:
+            bar.update(len(station_chunk))
+            _set_plan_stats(bar, stats)
+            continue
+
+        by_station = get_jobs_by_station(job_config, pending_stations)
         updates, new_jobs = [], []
-        for station, desired_jobs in desired.items():
+        for station in pending_stations:
             station_updates, station_new = _reconcile_jobs(
-                by_station.get(station, []), desired_jobs
+                by_station.get(station, []), desired[station]
             )
             updates.extend(station_updates)
             new_jobs.extend(station_new)

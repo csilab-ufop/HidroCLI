@@ -219,6 +219,7 @@ class SeriesJobs(HidroJob):
             'ix_series_jobs_filter',
             'HidroTable', 'Status', 'Retries', 'FromDate', 'ID',
         ),
+        Index('ix_series_jobs_station', 'HidroTable', 'StationID'),
     )
 
     StationID = Column(BigInteger, nullable=False)
@@ -264,6 +265,7 @@ class TelemetryJobs(HidroJob):
             'ix_telemetry_jobs_filter',
             'HidroTable', 'Status', 'Retries', 'Date', 'ID',
         ),
+        Index('ix_telemetry_jobs_station', 'HidroTable', 'StationID'),
     )
 
     StationID = Column(BigInteger, nullable=False)

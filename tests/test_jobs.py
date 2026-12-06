@@ -1765,7 +1765,8 @@ def test_update_series_job_windows_groups_multiple_intervals(monkeypatch):
     import hidrocli.jobs.runner as runner
 
     _set_config(monkeypatch, BATCH_SIZE=100)
-    with patch.object(runner, "iter_jobs", return_value=[]), \
+    with patch.object(runner, "get_job_windows", return_value=set()), \
+         patch.object(runner, "get_jobs_by_station", return_value={}), \
          patch.object(runner, "update_job_mappings") as update_jobs, \
          patch.object(runner, "insert_jobs_bulk") as insert_jobs:
         runner.update_series_job_windows(
@@ -1950,7 +1951,8 @@ def test_trigger_jobs_retries_until_none(mock_count, mock_trigger,
 
     assert mock_count.call_count == 2
     mock_trigger.assert_called_once_with(
-        hidrocli.jobs.runner.JobConfig.Series.RAIN, [], 2
+        hidrocli.jobs.runner.JobConfig.Series.RAIN, [], 2,
+        read_json=None, label="Request",
     )
     assert mock_filters.call_args.args[1] == [
         hidrocli.jobs.runner.JobConfig.Status.FAILED.value,
@@ -2075,42 +2077,45 @@ def test_reconcile_jobs_keeps_updates_and_inserts():
     assert jobs == []
 
 
-@patch('hidrocli.jobs.runner.insert_jobs_bulk')
-@patch('hidrocli.jobs.runner.update_job_mappings')
-@patch('hidrocli.jobs.runner.iter_jobs')
-def test_update_series_job_windows_keeps_exact_matches(
-        mock_iter, mock_update, mock_insert, monkeypatch):
+def test_update_series_job_windows_keeps_exact_matches(monkeypatch):
+    import hidrocli.jobs.runner as runner
+
     start, end = datetime(2020, 1, 1), datetime(2021, 1, 1)
-    mock_iter.return_value = [_series_job(1, 10, start, end)]
     _set_config(monkeypatch, BATCH_SIZE=100)
 
-    hidrocli.jobs.runner.update_series_job_windows(
-        hidrocli.jobs.runner.JobConfig.Series.RAIN, [(10, start, end)]
-    )
+    with patch.object(
+        runner, "get_job_windows", return_value={(10, start, end)}
+    ), patch.object(runner, "get_jobs_by_station") as get_jobs, \
+         patch.object(runner, "update_job_mappings") as update_jobs, \
+         patch.object(runner, "insert_jobs_bulk") as insert_jobs:
+        runner.update_series_job_windows(
+            runner.JobConfig.Series.RAIN, [(10, start, end)]
+        )
 
-    mock_update.assert_not_called()
-    mock_insert.assert_not_called()
+    get_jobs.assert_not_called()
+    update_jobs.assert_not_called()
+    insert_jobs.assert_not_called()
 
 
-@patch('hidrocli.jobs.runner.insert_jobs_bulk')
-@patch('hidrocli.jobs.runner.update_job_mappings')
-@patch('hidrocli.jobs.runner.iter_jobs')
-def test_update_series_job_windows_updates_overlapping_job(
-        mock_iter, mock_update, mock_insert, monkeypatch):
-    job = _series_job(
-        7, 10, datetime(2020, 1, 1), datetime(2021, 1, 1),
-        status=5, retries=3,
-    )
-    mock_iter.return_value = [job]
+def test_update_series_job_windows_updates_overlapping_job(monkeypatch):
+    import hidrocli.jobs.runner as runner
+
+    old_start, old_end = datetime(2020, 1, 1), datetime(2021, 1, 1)
+    job = _series_job(7, 10, old_start, old_end, status=5, retries=3)
     _set_config(monkeypatch, BATCH_SIZE=100)
     start, end = datetime(2020, 6, 1), datetime(2021, 6, 1)
 
-    hidrocli.jobs.runner.update_series_job_windows(
-        hidrocli.jobs.runner.JobConfig.Series.RAIN, [(10, start, end)]
-    )
+    with patch.object(
+        runner, "get_job_windows", return_value={(10, old_start, old_end)}
+    ), patch.object(runner, "get_jobs_by_station", return_value={10: [job]}), \
+         patch.object(runner, "update_job_mappings") as update_jobs, \
+         patch.object(runner, "insert_jobs_bulk") as insert_jobs:
+        runner.update_series_job_windows(
+            runner.JobConfig.Series.RAIN, [(10, start, end)]
+        )
 
-    mock_update.assert_called_once()
-    mapping = mock_update.call_args.args[1][0]
+    update_jobs.assert_called_once()
+    mapping = update_jobs.call_args.args[1][0]
     assert mapping == {
         "ID":       job.ID,
         "FromDate": start,
@@ -2118,24 +2123,26 @@ def test_update_series_job_windows_updates_overlapping_job(
         "Status":   hidrocli.jobs.runner.JobConfig.Status.PENDING.value,
         "Retries":  0,
     }
-    mock_insert.assert_not_called()
+    insert_jobs.assert_not_called()
 
 
-@patch('hidrocli.jobs.runner.insert_jobs_bulk')
-@patch('hidrocli.jobs.runner.update_job_mappings')
-@patch('hidrocli.jobs.runner.iter_jobs', return_value=[])
-def test_update_series_job_windows_inserts_missing_year(
-        mock_iter, mock_update, mock_insert, monkeypatch):
+def test_update_series_job_windows_inserts_missing_year(monkeypatch):
+    import hidrocli.jobs.runner as runner
+
     _set_config(monkeypatch, BATCH_SIZE=100)
     start, end = datetime(2020, 1, 1), datetime(2021, 1, 1)
 
-    hidrocli.jobs.runner.update_series_job_windows(
-        hidrocli.jobs.runner.JobConfig.Series.RAIN, [(10, start, end)]
-    )
+    with patch.object(runner, "get_job_windows", return_value=set()), \
+         patch.object(runner, "get_jobs_by_station", return_value={}), \
+         patch.object(runner, "update_job_mappings") as update_jobs, \
+         patch.object(runner, "insert_jobs_bulk") as insert_jobs:
+        runner.update_series_job_windows(
+            runner.JobConfig.Series.RAIN, [(10, start, end)]
+        )
 
-    mock_update.assert_not_called()
-    mock_insert.assert_called_once()
-    inserted = mock_insert.call_args.args[0][0]
+    update_jobs.assert_not_called()
+    insert_jobs.assert_called_once()
+    inserted = insert_jobs.call_args.args[0][0]
     assert inserted.StationID == 10
     assert inserted.FromDate == start
     assert inserted.ToDate == end

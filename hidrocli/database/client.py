@@ -299,6 +299,61 @@ def get_station_ids(job_name: str, stations=()) -> set:
         client_session.close()
 
 
+def get_job_windows(job_name: str, station_ids):
+    """Return ``{(station, FromDate, ToDate)}`` for the given stations."""
+
+    station_ids = list(station_ids)
+    if not station_ids:
+        return set()
+
+    model = get_job_model(job_name)
+    client_session = CLIENT_DB.get_session()
+    try:
+        rows = (
+            client_session.query(
+                model.StationID, model.FromDate, model.ToDate
+            )
+            .filter(
+                model.HidroTable == job_name,
+                model.StationID.in_(station_ids),
+            )
+            .all()
+        )
+        return {(station, start, end) for station, start, end in rows}
+    finally:
+        client_session.close()
+
+
+def get_jobs_by_station(job_name: str, station_ids):
+    """Return all jobs for the given stations, grouped by station ID."""
+
+    station_ids = list(station_ids)
+    if not station_ids:
+        return {}
+
+    model = get_job_model(job_name)
+    client_session = CLIENT_DB.get_session()
+    try:
+        jobs = (
+            client_session.query(model)
+            .filter(
+                model.HidroTable == job_name,
+                model.StationID.in_(station_ids),
+            )
+            .order_by(model.StationID, model.ID)
+            .all()
+        )
+        for job in jobs:
+            client_session.expunge(job)
+
+        by_station = {}
+        for job in jobs:
+            by_station.setdefault(job.StationID, []).append(job)
+        return by_station
+    finally:
+        client_session.close()
+
+
 @retry_on_lock
 def get_telemetry_job_keys(job_name: str, station_ids):
     """Return ``{(StationID, date): (ID, Range)}`` for the given stations."""

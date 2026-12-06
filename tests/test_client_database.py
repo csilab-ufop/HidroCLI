@@ -846,6 +846,57 @@ def test_create_job_filters_uses_telemetry_date_column(client_db):
     assert dates == [datetime(2020, 1, 1)]
 
 
+def test_get_job_windows_reads_dates(client_db):
+    insert_jobs([
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=1,
+            FromDate=datetime(2021, 1, 1), ToDate=datetime(2021, 12, 31),
+            Status=1,
+        ),
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=1,
+            FromDate=datetime(2022, 1, 1), ToDate=datetime(2022, 12, 31),
+            Status=1,
+        ),
+        SeriesJobs(
+            HidroTable="Cotas", StationID=1,
+            FromDate=datetime(2021, 1, 1), ToDate=datetime(2021, 12, 31),
+            Status=1,
+        ),
+    ])
+
+    assert get_job_windows("Chuvas", [1]) == {
+        (1, datetime(2021, 1, 1), datetime(2021, 12, 31)),
+        (1, datetime(2022, 1, 1), datetime(2022, 12, 31)),
+    }
+
+
+def test_get_jobs_by_station_groups_jobs(client_db):
+    insert_jobs([
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=1,
+            FromDate=datetime(2021, 1, 1), ToDate=datetime(2021, 12, 31),
+            Status=1,
+        ),
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=1,
+            FromDate=datetime(2022, 1, 1), ToDate=datetime(2022, 12, 31),
+            Status=1,
+        ),
+        SeriesJobs(
+            HidroTable="Chuvas", StationID=2,
+            FromDate=datetime(2021, 1, 1), ToDate=datetime(2021, 12, 31),
+            Status=1,
+        ),
+    ])
+
+    grouped = get_jobs_by_station("Chuvas", [1, 2])
+
+    assert set(grouped) == {1, 2}
+    assert [job.StationID for job in grouped[1]] == [1, 1]
+    assert [job.StationID for job in grouped[2]] == [2]
+
+
 def test_update_jobs_closes_session_when_commit_fails(monkeypatch):
     """A failed job write must release its SQLite lock before retrying."""
 
