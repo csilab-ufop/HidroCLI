@@ -36,7 +36,6 @@ from hidrocli.models.hidro import (
 HIDRO_DB = None
 
 from hidrocli.database import get_hidro_model, get_verify_keys, get_station_periods
-from hidrocli.database.retry import retry_on_lock
 
 _DATE_FORMATS = ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%H:%M:%S")
 
@@ -131,7 +130,6 @@ def make_vertical_cross_section(item: dict, parent_id: int):
     return VerticalCrossSection.from_json(item, parent_id)
 
 
-@retry_on_lock
 def get_states() -> State:
     """ Returns registered States in Hidro Database. """
 
@@ -144,7 +142,6 @@ def get_states() -> State:
         hidro_session.close()
 
 
-@retry_on_lock
 def get_period(model_name: str, only_code=False, with_null_end_date=False,
                cutoff=None):
     """ Return stations with initial and final periods for a given table.
@@ -163,7 +160,6 @@ def get_period(model_name: str, only_code=False, with_null_end_date=False,
         hidro_session.close()
 
 
-@retry_on_lock
 def get_telemetry_stations(station_codes=None):
     """Return stations that have an inventory telemetry period.
 
@@ -346,7 +342,6 @@ def _existing_key_rows(model, verify_keys, chunk, session):
     return found
 
 
-@retry_on_lock
 def upsert_items(job_name: str, items) -> int:
     """Insert or update ``items`` for the job's Hidro model.
 
@@ -414,7 +409,6 @@ def upsert_items(job_name: str, items) -> int:
     return len(new_entries)
 
 
-@retry_on_lock
 def get_registro_ids(job_name: str, items):
     """Return the local ``RegistroID`` for items already written to Hidro DB.
 
@@ -448,7 +442,6 @@ def get_registro_ids(job_name: str, items):
     ]
 
 
-@retry_on_lock
 def get_qual_agua_ids(items):
     """Return existing QualAgua ``(station, date) -> RegistroID`` mappings."""
 

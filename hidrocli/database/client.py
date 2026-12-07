@@ -34,14 +34,12 @@ from hidrocli.models.client import (
     ClientBase, Credentials, HidroJob, JobRecords, SeriesJobs,
     TelemetryJobs, Token,
 )
-from hidrocli.database.retry import retry_on_lock
 
 CLIENT_DB   = None
 
 JOB_RECORD_CHUNK = 4_000
 """Maximum mapping rows written by one SQLite upsert statement."""
 
-@retry_on_lock
 def count_client(model: ClientBase):
     """ Counts a given Model in Client Database. """
 
@@ -52,7 +50,6 @@ def count_client(model: ClientBase):
         client_session.close()
 
 
-@retry_on_lock
 def insert_credentials(user_id, password):
     """ Insert an Credentials model entrie in Client Database. """
 
@@ -69,7 +66,6 @@ def check_credentials():
     return count_client(Credentials)
 
 
-@retry_on_lock
 def get_credentials() -> Credentials:
     """ Gets the first registered Credential on Client Database and returns it. """
 
@@ -80,7 +76,6 @@ def get_credentials() -> Credentials:
         client_session.close()
 
 
-@retry_on_lock
 def get_token_model() -> Token:
     """ Returns the first found Token on Client Database """
 
@@ -91,7 +86,6 @@ def get_token_model() -> Token:
         client_session.close()
 
 
-@retry_on_lock
 def add_token(client_id, token, expires):
     """ Add an Token to Client Database """
 
@@ -105,7 +99,6 @@ def add_token(client_id, token, expires):
         client_session.close()
 
 
-@retry_on_lock
 def update_token(RegistroID, new_token, new_expires):
     """ Updates an Token on Client Database """
 
@@ -121,7 +114,6 @@ def update_token(RegistroID, new_token, new_expires):
         client_session.close()
 
 
-@retry_on_lock
 def upsert_job_records(records: List[dict]) -> int:
     """Insert or refresh the data-row mappings produced by jobs.
 
@@ -218,7 +210,6 @@ def create_job_filters(job_name: str, status: List[int], last_check: bool,
     return filters
 
 
-@retry_on_lock
 def reset_jobs(job_name: str, values: dict, statuses=(), stations=(),
                initial_date=None, final_date=None) -> int:
     """Update selected jobs, ignoring fields the job model does not have.
@@ -255,7 +246,6 @@ def reset_jobs(job_name: str, values: dict, statuses=(), stations=(),
         client_session.close()
 
     
-@retry_on_lock
 def count_job(job_name: str, filters: List[elements]) -> int:
     """ Counts jobs registered in Client Database. """
 
@@ -267,7 +257,6 @@ def count_job(job_name: str, filters: List[elements]) -> int:
         client_session.close()
 
 
-@retry_on_lock
 def count_job_by_status(job_name: str):
 
     client_session = CLIENT_DB.get_session()
@@ -282,7 +271,6 @@ def count_job_by_status(job_name: str):
         client_session.close()
 
 
-@retry_on_lock
 def get_station_ids(job_name: str, stations=()) -> set:
     """ Return the station IDs that already have a job for ``job_name``. """
 
@@ -354,7 +342,6 @@ def get_jobs_by_station(job_name: str, station_ids):
         client_session.close()
 
 
-@retry_on_lock
 def get_telemetry_job_keys(job_name: str, station_ids):
     """Return ``{(StationID, date): (ID, Range)}`` for the given stations."""
 
@@ -382,7 +369,6 @@ def get_telemetry_job_keys(job_name: str, station_ids):
     }
 
 
-@retry_on_lock
 def get_telemetry_job_bounds(job_name: str, station_ids):
     """Return ``{StationID: latest Date}`` for the given telemetry stations."""
 
@@ -416,7 +402,6 @@ def insert_jobs(jobs: List[HidroJob]) -> None:
         client_session.close()
 
 
-@retry_on_lock
 def update_jobs(jobs: List[HidroJob], job_name: str) -> None:
     """ Updates a list of Jobs. """
 
@@ -428,7 +413,6 @@ def update_jobs(jobs: List[HidroJob], job_name: str) -> None:
         client_session.close()
 
 
-@retry_on_lock
 def _fetch_job_page(model, filters, date_column, last_date, last_id,
                     chunk_size):
     """Fetch one keyset page of jobs, retrying transient locks."""
@@ -522,7 +506,6 @@ def insert_jobs_bulk(jobs: List[HidroJob]) -> None:
     _insert_job_mappings(jobs[0].HidroTable, [_job_to_mapping(job) for job in jobs])
 
 
-@retry_on_lock
 def _insert_job_mappings(job_name: str, mappings: List[dict]) -> None:
     """Insert a chunk of job mappings without creating ORM instances."""
 
@@ -538,7 +521,6 @@ def _insert_job_mappings(job_name: str, mappings: List[dict]) -> None:
         client_session.close()
 
 
-@retry_on_lock
 def update_job_mappings(job_name: str, mappings: List[dict]) -> None:
     """Update a chunk of job mappings; every mapping needs its primary key."""
 

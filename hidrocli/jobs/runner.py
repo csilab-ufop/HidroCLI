@@ -26,7 +26,6 @@
 Provides routines to request and sync data on database.
 """
 
-import json
 import logging, os, random, signal, sys, time
 logger = logging.getLogger(__name__)
 
@@ -138,9 +137,6 @@ _SHUTDOWN_SIGNAL = None
 _SHUTDOWN_COUNT = 0
 """Number of termination signals received."""
 
-_SHUTDOWN_INCOMPLETE = False
-"""Set when a forced exit bypassed the bounded shutdown."""
-
 _SHUTDOWN_DEADLINE = None
 """Monotonic deadline for the first signal's bounded shutdown."""
 
@@ -205,7 +201,6 @@ def _shutdown_watchdog(generation: int) -> None:
 
     if _SHUTDOWN_GENERATION != generation:
         return
-    _mark_shutdown_incomplete()
     _force_exit(
         _shutdown_exit_code(_SHUTDOWN_SIGNAL),
         "Shutdown watchdog expired; forcing exit.",
@@ -262,7 +257,6 @@ def _handle_shutdown(signum, frame) -> None:
         logger.warning(
             f"Received {_signal_name(signum)} again; forcing exit."
         )
-        _mark_shutdown_incomplete()
         _force_exit(_shutdown_exit_code(signum))
 
     logger.warning(
@@ -282,13 +276,12 @@ def install_signal_handlers() -> None:
     bounded drain and writer flush to the request loop.
     """
 
-    global _SHUTDOWN_SIGNAL, _SHUTDOWN_COUNT, _SHUTDOWN_INCOMPLETE
+    global _SHUTDOWN_SIGNAL, _SHUTDOWN_COUNT
     global _SHUTDOWN_DEADLINE
     _cancel_shutdown_watchdog()
     with _SHUTDOWN_LOCK:
         _SHUTDOWN_SIGNAL = None
         _SHUTDOWN_COUNT = 0
-        _SHUTDOWN_INCOMPLETE = False
         _SHUTDOWN_DEADLINE = None
     _SHUTDOWN_EVENT.clear()
     _PREVIOUS_HANDLERS.clear()
@@ -319,31 +312,15 @@ def shutdown_requested() -> bool:
     return _SHUTDOWN_EVENT.is_set()
 
 
-def shutdown_exit_code() -> int:
-    """Return a nonzero code only when the shutdown was incomplete."""
-
-    if _SHUTDOWN_INCOMPLETE and _SHUTDOWN_SIGNAL:
-        return _shutdown_exit_code(_SHUTDOWN_SIGNAL)
-    return 0
-
-
-def _mark_shutdown_incomplete() -> None:
-    """Mark the current shutdown as forced or incomplete."""
-
-    global _SHUTDOWN_INCOMPLETE
-    _SHUTDOWN_INCOMPLETE = True
-
-
 def _reset_shutdown_state() -> None:
     """Clear signal state for tests and for a fresh in-process run."""
 
-    global _SHUTDOWN_SIGNAL, _SHUTDOWN_COUNT, _SHUTDOWN_INCOMPLETE
+    global _SHUTDOWN_SIGNAL, _SHUTDOWN_COUNT
     global _SHUTDOWN_DEADLINE
     _cancel_shutdown_watchdog()
     with _SHUTDOWN_LOCK:
         _SHUTDOWN_SIGNAL = None
         _SHUTDOWN_COUNT = 0
-        _SHUTDOWN_INCOMPLETE = False
         _SHUTDOWN_DEADLINE = None
     _SHUTDOWN_EVENT.clear()
 
@@ -512,7 +489,7 @@ def _clock(seconds: float) -> str:
 
 
 def _bar_stats(bar, label: str, unit: str, created=None, updated=None,
-               workers=None, errors=None, cache_hits=None, cache_misses=None,
+               workers=None, cache_hits=None, cache_misses=None,
                cached=False, limiter=None, throttle=None) -> str:
     """Return the stats shown after a progress bar."""
 
@@ -542,8 +519,6 @@ def _bar_stats(bar, label: str, unit: str, created=None, updated=None,
     else:
         if workers is not None:
             fields.append(f"Workers: {workers}/{workers}")
-        if errors is not None:
-            fields.append(f"errors {errors}")
         if cache_misses is not None:
             fields.append(f"cache misses {cache_misses}")
     if throttle is not None:
@@ -865,9 +840,8 @@ _limiter: Optional[_AdaptiveLimiter] = None
 _throttle_until = 0.0
 """Monotonic time before which no new request should be made after a throttle."""
 
-_request_error_lock = Lock()
-_request_errors = 0
-"""API failures observed while reading cached payloads this run."""
+_cache_lock = Lock()
+"""Protects the cache counters shared by the request workers."""
 
 _cache_misses = 0
 """Missing or unreadable cache files observed this run."""
@@ -876,24 +850,13 @@ _cache_hits = 0
 """Successfully loaded cache files observed this run."""
 
 
-def _reset_request_errors() -> None:
-    """Clear the per-request-phase API failure and cache counters."""
+def _reset_cache_counters() -> None:
+    """Clear the per-request-phase cache counters."""
 
-    global _request_errors, _cache_misses, _cache_hits
-    with _request_error_lock:
-        _request_errors = 0
+    global _cache_misses, _cache_hits
+    with _cache_lock:
         _cache_misses = 0
         _cache_hits = 0
-
-
-def _record_request_error() -> None:
-    """Count an API failure when ``--read-json`` falls back to the network."""
-
-    if not CONFIG.READ_JSON:
-        return
-    global _request_errors
-    with _request_error_lock:
-        _request_errors += 1
 
 
 def _record_cache_miss() -> None:
@@ -902,7 +865,7 @@ def _record_cache_miss() -> None:
     if not CONFIG.READ_JSON:
         return
     global _cache_misses
-    with _request_error_lock:
+    with _cache_lock:
         _cache_misses += 1
 
 
@@ -912,28 +875,21 @@ def _record_cache_hit() -> None:
     if not CONFIG.READ_JSON:
         return
     global _cache_hits
-    with _request_error_lock:
+    with _cache_lock:
         _cache_hits += 1
-
-
-def _request_error_count() -> int:
-    """Return the API failures counted in the current request phase."""
-
-    with _request_error_lock:
-        return _request_errors
 
 
 def _cache_miss_count() -> int:
     """Return the cache misses counted in the current request phase."""
 
-    with _request_error_lock:
+    with _cache_lock:
         return _cache_misses
 
 
 def _cache_hit_count() -> int:
     """Return the cache hits counted in the current request phase."""
 
-    with _request_error_lock:
+    with _cache_lock:
         return _cache_hits
 
 
@@ -1081,6 +1037,43 @@ def check_series_job(job_config: JobConfig) -> None:
     trigger_jobs(job_config, SERIES_RETRY_DEPTH)
 
 
+def _run_job_passes(job_config: JobConfig, filters, count: int,
+                    retry_depth: int, *, read_json: Optional[bool] = None,
+                    label: str = "Request", noun: str = "jobs",
+                    remaining_label: str = "pending/failed") -> None:
+    """Run the first pass plus the configured same-run retries."""
+
+    for attempt in range(retry_depth + 1):
+        if shutdown_requested():
+            _announce(f"Shutdown requested; stopping {job_config} retries.")
+            break
+        _announce(f"Initiating {count} {noun} for {job_config}")
+        trigger_job(job_config, filters, count,
+                    read_json=read_json, label=label)
+        if shutdown_requested():
+            break
+        if attempt == retry_depth:
+            break
+        count = count_job(job_config, filters)
+        if not count:
+            return
+
+    if retry_depth:
+        remaining = count_job(job_config, filters)
+        if remaining:
+            if shutdown_requested():
+                _announce(
+                    f"Shutdown requested; leaving {remaining} jobs for "
+                    f"{job_config} pending for the next run."
+                )
+            else:
+                logger.warning(
+                    f"{remaining} jobs for {job_config} remain "
+                    f"{remaining_label} after {retry_depth} same-run retries; "
+                    f"leaving them for the next run."
+                )
+
+
 def trigger_jobs(job_config: JobConfig, retry_depth: int = 0) -> None:
     """Trigger pending and failed jobs, optionally retrying within the run.
 
@@ -1102,34 +1095,7 @@ def trigger_jobs(job_config: JobConfig, retry_depth: int = 0) -> None:
         _announce(f"No pending jobs for {job_config}.", idle=True)
         return
 
-    for attempt in range(retry_depth + 1):
-        if shutdown_requested():
-            _announce(f"Shutdown requested; stopping {job_config} retries.")
-            break
-        _announce(f"Initiating {count} jobs for {job_config}")
-        trigger_job(job_config, filters, count)
-        if shutdown_requested():
-            break
-        if attempt == retry_depth:
-            break
-        count = count_job(job_config, filters)
-        if not count:
-            return
-
-    if retry_depth:
-        remaining = count_job(job_config, filters)
-        if remaining:
-            if shutdown_requested():
-                _announce(
-                    f"Shutdown requested; leaving {remaining} jobs for "
-                    f"{job_config} pending for the next run."
-                )
-            else:
-                logger.warning(
-                    f"{remaining} jobs for {job_config} remain pending/failed "
-                    f"after {retry_depth} same-run retries; leaving them for the "
-                    f"next run."
-                )
+    _run_job_passes(job_config, filters, count, retry_depth)
 
 
 def _trigger_cached_jobs(job_config: JobConfig, retry_depth: int = 0) -> None:
@@ -1163,34 +1129,10 @@ def _trigger_cached_jobs(job_config: JobConfig, retry_depth: int = 0) -> None:
     if not count:
         return
 
-    for attempt in range(retry_depth + 1):
-        if shutdown_requested():
-            _announce(f"Shutdown requested; stopping {job_config} retries.")
-            break
-        _announce(f"Initiating {count} API jobs for {job_config}")
-        trigger_job(job_config, filters, count, read_json=False, label="Request")
-        if shutdown_requested():
-            break
-        if attempt == retry_depth:
-            break
-        count = count_job(job_config, filters)
-        if not count:
-            return
-
-    if retry_depth:
-        remaining = count_job(job_config, filters)
-        if remaining:
-            if shutdown_requested():
-                _announce(
-                    f"Shutdown requested; leaving {remaining} jobs for "
-                    f"{job_config} pending for the next run."
-                )
-            else:
-                logger.warning(
-                    f"{remaining} jobs for {job_config} remain pending "
-                    f"after {retry_depth} API retries; leaving them for the "
-                    f"next run."
-                )
+    _run_job_passes(
+        job_config, filters, count, retry_depth,
+        read_json=False, noun="API jobs", remaining_label="pending",
+    )
 
 
 def create_series_jobs(stations_data: List, job_config: JobConfig,
@@ -1493,7 +1435,7 @@ def trigger_job(job_config: JobConfig, filters, total: int,
         )
     limiter = _limiter
     write_queue.maxsize = batch_size
-    _reset_request_errors()
+    _reset_cache_counters()
 
     bar = _make_progress_bar(total, label)
     interactive = not bar.disable
@@ -1503,7 +1445,6 @@ def trigger_job(job_config: JobConfig, filters, total: int,
         bar.set_postfix_str(_bar_stats(
             bar, "Jobs", "job", limiter=active_limiter,
             workers=workers if active_limiter is None else None,
-            errors=_request_error_count() if active_limiter is None else None,
             cache_hits=_cache_hit_count() if cached else None,
             cache_misses=_cache_miss_count() if cached else None,
             cached=cached,
@@ -1697,53 +1638,6 @@ def _is_sql_grammar(response) -> bool:
             and "SQLGrammarException" in str(body.get("message", "")))
 
 
-HTTP_ERROR_BODY_LIMIT = 4000
-"""Maximum response-body characters printed for an unhandled HTTP error."""
-
-
-def _response_detail(response, limit=HTTP_ERROR_BODY_LIMIT) -> str:
-    """Return a compact status and body description for an HTTP response."""
-
-    if response is None:
-        return "no response"
-
-    status = getattr(response, "status_code", "unknown")
-    try:
-        body = response.json()
-    except Exception:
-        body = None
-
-    if body is not None:
-        try:
-            text = json.dumps(body, ensure_ascii=False, default=str)
-        except Exception:
-            text = str(body)
-    else:
-        try:
-            text = response.text
-        except Exception:
-            text = str(response)
-
-    text = " ".join(str(text).split())
-    if len(text) > limit:
-        text = f"{text[:limit]}... ({len(text)} chars)"
-    return f"status={status} body={text}"
-
-
-def _job_description(job: HidroJob) -> str:
-    """Return the station/window fields that identify a series or telemetry job."""
-
-    if isinstance(job, SeriesJobs):
-        return (
-            f"station={job.StationID} window={job.FromDate}..{job.ToDate}"
-        )
-    if isinstance(job, TelemetryJobs):
-        return (
-            f"station={job.StationID} date={job.Date} range={job.Range}"
-        )
-    return ""
-
-
 def _throttle() -> None:
     """Slow the request pool after the API rejects or rate-limits a request."""
 
@@ -1784,10 +1678,12 @@ def _handle_http_error(job: HidroJob, job_config: JobConfig, e) -> bool:
         logger.verbose(f"[WORKER JOB {job.ID}]: {job_config} invalid: {e}")
         job.Status = JobConfig.Status.INVALID.value
     else:
+        response = e.response
+        body = " ".join((getattr(response, "text", "") or "").split())
         logger.error(
-            f"[WORKER JOB {job.ID}] {job_config} "
-            f"{_job_description(job)}: unhandled HTTP error: "
-            f"{_response_detail(e.response)}"
+            f"[WORKER JOB {job.ID}] {job_config}: unhandled HTTP error: "
+            f"status={getattr(response, 'status_code', 'unknown')} "
+            f"body={body[:4000]}"
         )
         _mark_failed(job, job_config)
     return False
@@ -1866,29 +1762,24 @@ def handle_job_request(job: HidroJob, job_config: JobConfig,
         )
         return
     except HTTPError as e:
-        _record_request_error()
         if _handle_http_error(job, job_config, e):
             return
     except Timeout as e:
-        _record_request_error()
         _throttle()
         logger.verbose(
             f"[WORKER JOB {job.ID}]: request timed out, retrying later. {e}"
         )
         return
     except RequestException as e:
-        _record_request_error()
         logger.trace(f"[WORKER JOB {job.ID}]: Request error, skipping. {e}")
         return
     except Exception as e:
-        _record_request_error()
         logger.error(f"[WORKER JOB {job.ID}]: unhandled error: {e}")
         _mark_failed(job, job_config)
     else:
         if success:
             items = _process_success(job, job_config, items)
         else:
-            _record_request_error()
             logger.trace(f"[WORKER JOB {job.ID}]: {job_config} request failed, marking job as FAILED")
             _mark_failed(job, job_config)
 

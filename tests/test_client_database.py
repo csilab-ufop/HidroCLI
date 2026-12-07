@@ -898,10 +898,9 @@ def test_get_jobs_by_station_groups_jobs(client_db):
 
 
 def test_update_jobs_closes_session_when_commit_fails(monkeypatch):
-    """A failed job write must release its SQLite lock before retrying."""
+    """A failed job write must release its SQLite session."""
 
     import hidrocli.database.client as client_module
-    import hidrocli.database.retry as retry_module
     from sqlalchemy.exc import OperationalError
 
     class FakeSession:
@@ -929,10 +928,9 @@ def test_update_jobs_closes_session_when_commit_fails(monkeypatch):
 
     monkeypatch.setattr(client_module, "CLIENT_DB", FakeDB())
     monkeypatch.setattr(client_module, "get_job_model", lambda name: object())
-    monkeypatch.setattr(retry_module.time, "sleep", lambda seconds: None)
 
     with pytest.raises(OperationalError):
         client_module.update_jobs([], "Chuvas")
 
-    assert len(sessions) == retry_module.LOCK_ATTEMPTS
-    assert all(session.closed for session in sessions)
+    assert len(sessions) == 1
+    assert sessions[0].closed

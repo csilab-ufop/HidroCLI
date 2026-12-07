@@ -43,9 +43,5 @@ def cli() -> None:
     finally:
         hidrocli.jobs.runner.restore_signal_handlers()
 
-    exit_code = hidrocli.jobs.runner.shutdown_exit_code()
-    if exit_code:
-        raise SystemExit(exit_code)
-
 if __name__ == "__main__":
     cli()

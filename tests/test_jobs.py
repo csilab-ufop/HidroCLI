@@ -26,6 +26,7 @@ import pytest
 from unittest.mock import patch, MagicMock
 
 import io
+import json
 import logging
 import threading
 import time
@@ -55,6 +56,9 @@ def _http_error(status, body=None):
     response = MagicMock(status_code=status)
     if body is not None:
         response.json.return_value = body
+        response.text = json.dumps(body)
+    else:
+        response.text = ""
     return hidrocli.jobs.runner.HTTPError(f"{status}", response=response)
 
 
@@ -351,7 +355,7 @@ def test_cache_miss_counter_only_in_read_json(monkeypatch):
     import hidrocli.jobs.runner as runner
 
     _set_config(monkeypatch, READ_JSON=True)
-    runner._reset_request_errors()
+    runner._reset_cache_counters()
     runner._record_cache_miss()
     assert runner._cache_miss_count() == 1
 
@@ -360,12 +364,12 @@ def test_cache_miss_counter_only_in_read_json(monkeypatch):
     runner._record_cache_hit()
     assert runner._cache_miss_count() == 1
     assert runner._cache_hit_count() == 0
-    runner._reset_request_errors()
+    runner._reset_cache_counters()
 
     _set_config(monkeypatch, READ_JSON=True)
     runner._record_cache_hit()
     assert runner._cache_hit_count() == 1
-    runner._reset_request_errors()
+    runner._reset_cache_counters()
 
 
 def test_bar_stats_shows_updated_and_static_workers():
@@ -375,13 +379,12 @@ def test_bar_stats_shows_updated_and_static_workers():
     }
 
     text = hidrocli.jobs.runner._bar_stats(
-        bar, "Stations", "station", created=2, updated=3, workers=4, errors=2,
+        bar, "Stations", "station", created=2, updated=3, workers=4,
     )
 
     assert "jobs created: 2" in text
     assert "jobs updated: 3" in text
     assert "Workers: 4/4" in text
-    assert "errors 2" in text
 
 
 def test_bar_stats_shows_cache_counters():
@@ -391,7 +394,7 @@ def test_bar_stats_shows_cache_counters():
     }
 
     text = hidrocli.jobs.runner._bar_stats(
-        bar, "Jobs", "job", workers=4, errors=2,
+        bar, "Jobs", "job", workers=4,
         cache_hits=5, cache_misses=3, cached=True,
     )
 
@@ -401,7 +404,7 @@ def test_bar_stats_shows_cache_counters():
     assert "API Errors" not in text
 
 
-def test_shutdown_signal_sets_event_and_exit_code():
+def test_shutdown_signal_sets_event():
     import signal
 
     import hidrocli.jobs.runner as runner
@@ -410,17 +413,12 @@ def test_shutdown_signal_sets_event_and_exit_code():
     try:
         runner._handle_shutdown(signal.SIGINT, None)
         assert runner.shutdown_requested() is True
-        assert runner.shutdown_exit_code() == 0
-        runner._mark_shutdown_incomplete()
-        assert runner.shutdown_exit_code() == 130
     finally:
         runner._reset_shutdown_state()
 
     try:
         runner._handle_shutdown(signal.SIGTERM, None)
-        assert runner.shutdown_exit_code() == 0
-        runner._mark_shutdown_incomplete()
-        assert runner.shutdown_exit_code() == 143
+        assert runner.shutdown_requested() is True
     finally:
         runner._reset_shutdown_state()
 
@@ -434,9 +432,6 @@ def test_shutdown_signal_treats_tstp_as_stop():
     try:
         runner._handle_shutdown(signal.SIGTSTP, None)
         assert runner.shutdown_requested() is True
-        assert runner.shutdown_exit_code() == 0
-        runner._mark_shutdown_incomplete()
-        assert runner.shutdown_exit_code() == 148
     finally:
         runner._reset_shutdown_state()
 
@@ -644,14 +639,12 @@ def test_trigger_job_read_json_shows_static_workers(
     mock_limiter_cls.assert_not_called()
     assert mock_stats.call_args.kwargs["limiter"] is None
     assert mock_stats.call_args.kwargs["workers"] == 4
-    assert mock_stats.call_args.kwargs["errors"] == 0
     assert mock_stats.call_args.kwargs["cached"] is True
     assert mock_stats.call_args.kwargs["cache_hits"] == 0
     assert mock_stats.call_args.kwargs["cache_misses"] == 0
     for call in mock_stats.call_args_list:
         assert call.kwargs["limiter"] is None
         assert call.kwargs["workers"] == 4
-        assert call.kwargs["errors"] == 0
         assert call.kwargs["cached"] is True
 
 
@@ -691,7 +684,7 @@ def test_handle_job_request_cache_only_miss_leaves_pending(
     """A cache-only miss leaves the job PENDING and counts no API error."""
 
     _set_config(monkeypatch, READ_JSON=True)
-    hidrocli.jobs.runner._reset_request_errors()
+    hidrocli.jobs.runner._reset_cache_counters()
     job = MagicMock()
     job.ID      = 42
     job.Status  = hidrocli.jobs.runner.JobConfig.Status.PENDING.value
@@ -706,7 +699,6 @@ def test_handle_job_request_cache_only_miss_leaves_pending(
     assert job.Status  == hidrocli.jobs.runner.JobConfig.Status.PENDING.value
     assert job.Retries == 0
     mock_queue.put.assert_not_called()
-    assert hidrocli.jobs.runner._request_error_count() == 0
     assert mock_request.call_args.kwargs["allow_api_fallback"] is False
 
 
@@ -1291,77 +1283,6 @@ def test_handle_job_request_skips_and_throttles_on_timeout(
 
 @patch('hidrocli.jobs.runner._throttle')
 @patch('hidrocli.jobs.runner.write_queue')
-@patch('hidrocli.jobs.runner.request_job_data',
-       side_effect=ReadTimeout("read timed out"))
-@patch('hidrocli.jobs.runner.get_token', return_value="token")
-def test_handle_job_request_counts_read_json_timeout(
-        mock_token, mock_request, mock_queue, mock_throttle, monkeypatch):
-    """A timed-out cache fallback increments the read-json error counter."""
-
-    _set_config(monkeypatch, READ_JSON=True)
-    hidrocli.jobs.runner._reset_request_errors()
-    job = MagicMock()
-    job.ID      = 42
-    job.Status  = hidrocli.jobs.runner.JobConfig.Status.PENDING.value
-    job.Retries = 0
-    job.to_params.return_value = {}
-
-    hidrocli.jobs.runner.handle_job_request(
-        job, hidrocli.jobs.runner.JobConfig.Telemetry.TELEMETRY
-    )
-
-    assert hidrocli.jobs.runner._request_error_count() == 1
-    assert job.Status == hidrocli.jobs.runner.JobConfig.Status.PENDING.value
-    assert job.Retries == 0
-
-
-@patch('hidrocli.jobs.runner.write_queue')
-@patch('hidrocli.jobs.runner.request_job_data', return_value=(False, []))
-@patch('hidrocli.jobs.runner.get_token', return_value="token")
-def test_handle_job_request_counts_read_json_failed_request(
-        mock_token, mock_request, mock_queue, monkeypatch):
-    """A failed cache-miss API request increments the read-json error counter."""
-
-    _set_config(monkeypatch, READ_JSON=True)
-    hidrocli.jobs.runner._reset_request_errors()
-    job = MagicMock()
-    job.ID      = 42
-    job.Status  = hidrocli.jobs.runner.JobConfig.Status.PENDING.value
-    job.Retries = 0
-    job.to_params.return_value = {}
-
-    hidrocli.jobs.runner.handle_job_request(
-        job, hidrocli.jobs.runner.JobConfig.Telemetry.TELEMETRY
-    )
-
-    assert hidrocli.jobs.runner._request_error_count() == 1
-
-
-@patch('hidrocli.jobs.runner._throttle')
-@patch('hidrocli.jobs.runner.write_queue')
-@patch('hidrocli.jobs.runner.request_job_data', side_effect=_http_error(500))
-@patch('hidrocli.jobs.runner.get_token', return_value="token")
-def test_handle_job_request_counts_read_json_http_error(
-        mock_token, mock_request, mock_queue, mock_throttle, monkeypatch):
-    """Any HTTP failure from a cache fallback counts in read-json mode."""
-
-    _set_config(monkeypatch, READ_JSON=True)
-    hidrocli.jobs.runner._reset_request_errors()
-    job = MagicMock()
-    job.ID      = 42
-    job.Status  = hidrocli.jobs.runner.JobConfig.Status.PENDING.value
-    job.Retries = 0
-    job.to_params.return_value = {}
-
-    hidrocli.jobs.runner.handle_job_request(
-        job, hidrocli.jobs.runner.JobConfig.Telemetry.TELEMETRY
-    )
-
-    assert hidrocli.jobs.runner._request_error_count() == 1
-
-
-@patch('hidrocli.jobs.runner._throttle')
-@patch('hidrocli.jobs.runner.write_queue')
 @patch('hidrocli.jobs.runner.request_job_data', side_effect=_http_error(504))
 @patch('hidrocli.jobs.runner.get_token', return_value="token")
 def test_handle_job_request_skips_on_server_error(mock_token, mock_request,
@@ -1461,32 +1382,6 @@ def test_is_sql_grammar():
     )
 
 
-def test_response_detail_includes_status_and_body():
-    response = MagicMock(status_code=417)
-    response.json.return_value = {
-        "status": "EXPECTATION_FAILED",
-        "code": 417,
-        "message": "upstream proxy rejected the request",
-    }
-
-    detail = hidrocli.jobs.runner._response_detail(response)
-
-    assert "status=417" in detail
-    assert "EXPECTATION_FAILED" in detail
-    assert "upstream proxy rejected" in detail
-
-
-def test_response_detail_falls_back_to_text():
-    response = MagicMock(status_code=417)
-    response.json.side_effect = ValueError("no json")
-    response.text = "plain text failure"
-
-    detail = hidrocli.jobs.runner._response_detail(response)
-
-    assert "status=417" in detail
-    assert "plain text failure" in detail
-
-
 @patch('hidrocli.jobs.runner.write_queue')
 @patch('hidrocli.jobs.runner.request_job_data', side_effect=_http_error(417, {
     "status": "EXPECTATION_FAILED",
@@ -1516,8 +1411,7 @@ def test_handle_job_request_logs_full_unhandled_http_error(
     assert "unhandled HTTP error" in caplog.text
     assert "status=417" in caplog.text
     assert "upstream proxy rejected the request" in caplog.text
-    assert "station=81315000" in caplog.text
-    assert "date=2024-10-28" in caplog.text
+    assert "Telemetria" in caplog.text
     assert job.Status == hidrocli.jobs.runner.JobConfig.Status.FAILED.value
     assert job.Retries == 1
 
