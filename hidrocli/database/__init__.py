@@ -24,6 +24,8 @@
 
 import logging
 
+from urllib.parse import quote
+
 from sqlalchemy     import create_engine, event, UniqueConstraint
 from sqlalchemy.orm import sessionmaker, Session
 
@@ -80,9 +82,21 @@ class DatabaseType(StrEnum):
     CLIENT = "Client"
 
 class DatabaseConnection:
-    """ Class to hold database engine."""
+    """ Class to hold database engine.
 
-    def __init__(self, dbq: str, db_type: DatabaseType):
+    Pass ``read_only=True`` to open an existing SQLite file through a
+    ``mode=ro`` URI. Missing files raise ``FileNotFoundError`` instead of being
+    created, and the connection cannot write.
+    """
+
+    def __init__(self, dbq: str, db_type: DatabaseType, *,
+                 read_only: bool = False):
+        if read_only:
+            path = Path(dbq).expanduser().resolve()
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            dbq = f"file:{quote(path.as_posix())}?mode=ro&uri=true"
+
         self.engine = create_engine(
             f"sqlite:///{dbq}",
             echo=False,
@@ -91,7 +105,8 @@ class DatabaseConnection:
                 "check_same_thread": False,
             },
         )
-        _enable_wal(self.engine)
+        if not read_only:
+            _enable_wal(self.engine)
 
         self.Session = sessionmaker(bind=self.engine)
         self.type    = db_type
