@@ -90,6 +90,9 @@ def test_writable_connection_uses_wal(tmp_path):
             assert conn.execute(
                 text("PRAGMA busy_timeout")
             ).scalar() >= 30_000
+            assert conn.execute(
+                text("PRAGMA synchronous")
+            ).scalar() == 1
     finally:
         connection.close()
 

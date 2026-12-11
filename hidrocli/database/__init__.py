@@ -65,7 +65,9 @@ def _enable_wal(engine) -> None:
             except Exception as exc:
                 logger.warning(f"[DB] could not enable WAL: {exc}")
                 return
-            if mode and str(mode[0]).lower() != "wal":
+            if mode and str(mode[0]).lower() == "wal":
+                cursor.execute("PRAGMA synchronous=NORMAL")
+            elif mode:
                 logger.warning(
                     f"[DB] WAL not enabled; journal_mode={mode[0]}"
                 )
