@@ -41,29 +41,9 @@ from hidrocli.database import get_hidro_model, get_verify_keys, get_station_peri
 _DATE_FORMATS = ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%H:%M:%S")
 
 
-def coerce_value(value):
-    """Best-effort JSON/date coercion for a raw ANA value."""
+def _parse_datetime(value):
+    """Return a datetime for an ISO or legacy ANA date string, or None."""
 
-    if isinstance(value, str):
-        try:
-            return json.loads(value)
-        except (json.JSONDecodeError, ValueError):
-            try:
-                return datetime.fromisoformat(value)
-            except ValueError:
-                for fmt in _DATE_FORMATS:
-                    try:
-                        return datetime.strptime(value, fmt)
-                    except ValueError:
-                        continue
-    return value
-
-
-def _to_datetime(value):
-    """Coerce a raw value for a DateTime column."""
-
-    if not isinstance(value, str):
-        return value
     try:
         return datetime.fromisoformat(value)
     except ValueError:
@@ -72,7 +52,29 @@ def _to_datetime(value):
                 return datetime.strptime(value, fmt)
             except ValueError:
                 continue
-    return coerce_value(value)
+    return None
+
+
+def coerce_value(value):
+    """Best-effort JSON/date coercion for a raw ANA value."""
+
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except (json.JSONDecodeError, ValueError):
+            parsed = _parse_datetime(value)
+            if parsed is not None:
+                return parsed
+    return value
+
+
+def _to_datetime(value):
+    """Coerce a raw value for a DateTime column."""
+
+    if not isinstance(value, str):
+        return value
+    parsed = _parse_datetime(value)
+    return parsed if parsed is not None else coerce_value(value)
 
 
 def _to_float(value):
@@ -93,10 +95,6 @@ def _to_int(value):
         return value
     try:
         return int(value)
-    except ValueError:
-        pass
-    try:
-        return float(value)
     except ValueError:
         return coerce_value(value)
 
