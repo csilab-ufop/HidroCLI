@@ -28,7 +28,11 @@ from datetime import date, datetime
 from functools import lru_cache
 from typing import List
 
-from sqlalchemy import DateTime, Float, Integer, and_, insert, or_, select
+from sqlalchemy import (
+    DateTime, Float, Integer, UniqueConstraint,
+    and_, insert, or_, select,
+)
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from hidrocli.models.hidro import (
     HidroBase, State, Station, VerticalCrossSection, WaterQuality,
@@ -421,24 +425,23 @@ def _existing_key_rows(model, verify_keys, chunk, session):
     return found
 
 
-def upsert_items(job_name: str, items) -> int:
-    """Insert or update ``items`` for the job's Hidro model.
+@lru_cache(maxsize=None)
+def _conflict_keys(model, verify_keys):
+    """Return unique-constraint columns usable for ON CONFLICT, or None."""
 
-    Existing rows are updated with ORM bulk mappings; new rows are inserted
-    with a Core executemany. Returns the number of new rows inserted.
-    """
+    for constraint in model.__table__.constraints:
+        if not isinstance(constraint, UniqueConstraint):
+            continue
+        columns = tuple(column.name for column in constraint.columns)
+        if columns == verify_keys:
+            return columns
+    return None
 
-    if not items:
-        return 0
 
-    hidro_session = HIDRO_DB.get_session()
-    model         = get_hidro_model(job_name)
-    verify_keys   = get_verify_keys(job_name)
+def _upsert_select_items(model, items, verify_keys, session) -> int:
+    """Upsert by selecting existing keys and updating their rows."""
+
     table         = model.__table__
-
-    # SQLite allows 32,766 bound parameters per statement. Keep the key
-    # lookup below that, and cap the batch by column count so wide models
-    # such as QualAgua do not build oversized statements.
     select_chunk  = max(1, 20_000 // max(1, len(verify_keys)))
     mapping_chunk = max(1, 200_000 // max(1, len(table.columns)))
     chunk_size    = min(select_chunk, mapping_chunk)
@@ -446,46 +449,123 @@ def upsert_items(job_name: str, items) -> int:
     new_entries   = []
     processed     = set()
 
+    for start in range(0, len(items), chunk_size):
+        chunk = items[start:start + chunk_size]
+        existing = _existing_key_rows(
+            model, verify_keys, chunk, session,
+        )
+
+        updates = []
+        for item in chunk:
+            key = tuple(item.get(attr) for attr in verify_keys)
+            if key in processed:
+                continue
+            processed.add(key)
+
+            row_id = existing.get(key)
+            if row_id is None:
+                new_entries.append(_row_mapping(model, item))
+                continue
+
+            mapping = _row_mapping(model, item)
+            mapping["RegistroID"] = row_id
+            updates.append(mapping)
+
+        if updates:
+            session.bulk_update_mappings(model, updates)
+            session.commit()
+            logger.verbose(
+                f"Updated {len(updates)} {model.__tablename__} rows."
+            )
+
+    for start in range(0, len(new_entries), mapping_chunk):
+        session.execute(
+            insert(table), new_entries[start:start + mapping_chunk]
+        )
+    if new_entries:
+        session.commit()
+    return len(new_entries)
+
+
+def _upsert_conflict_items(model, items, verify_keys, conflict_keys,
+                           return_inserted, session) -> int:
+    """Upsert eligible models with SQLite ``ON CONFLICT DO UPDATE``."""
+
+    table        = model.__table__
+    mapping_keys = _mapping_keys(model)
+    update_keys  = [key for key in mapping_keys if key not in conflict_keys]
+    insert_stmt  = sqlite_insert(table)
+    statement    = insert_stmt.on_conflict_do_update(
+        index_elements=conflict_keys,
+        set_={key: insert_stmt.excluded[key] for key in update_keys},
+    )
+
+    unique_items = []
+    seen = set()
+    for item in items:
+        key = tuple(item.get(attr) for attr in verify_keys)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique_items.append(item)
+
+    new_count = 0
+    if return_inserted:
+        select_chunk = max(1, 20_000 // max(1, len(verify_keys)))
+        existing = {}
+        for start in range(0, len(unique_items), select_chunk):
+            existing.update(_existing_key_rows(
+                model, verify_keys,
+                unique_items[start:start + select_chunk], session,
+            ))
+        new_count = sum(
+            1 for item in unique_items
+            if tuple(item.get(attr) for attr in verify_keys) not in existing
+        )
+
+    mapping_chunk = max(1, 200_000 // max(1, len(table.columns)))
+    for start in range(0, len(unique_items), mapping_chunk):
+        chunk = unique_items[start:start + mapping_chunk]
+        if any(
+            item.get(key) is None
+            for item in chunk for key in conflict_keys
+        ):
+            _upsert_select_items(model, chunk, verify_keys, session)
+            continue
+        session.execute(
+            statement, [_row_mapping(model, item) for item in chunk]
+        )
+        session.commit()
+    return new_count
+
+
+def upsert_items(job_name: str, items, *, return_inserted: bool = True) -> int:
+    """Insert or update ``items`` for the job's Hidro model.
+
+    Models whose unique constraint matches the upsert identity use SQLite
+    ``ON CONFLICT DO UPDATE``. Other models keep the select/update path.
+    ``return_inserted`` controls the extra lookup for ON CONFLICT models;
+    fallback models always compute it because they need the existing IDs.
+    """
+
+    if not items:
+        return 0
+
+    model         = get_hidro_model(job_name)
+    verify_keys   = tuple(get_verify_keys(job_name))
+    conflict_keys = _conflict_keys(model, verify_keys)
+    hidro_session = HIDRO_DB.get_session()
     try:
-        for start in range(0, len(items), chunk_size):
-            chunk = items[start:start + chunk_size]
-
-            existing = _existing_key_rows(
-                model, verify_keys, chunk, hidro_session,
+        if conflict_keys is not None:
+            return _upsert_conflict_items(
+                model, items, verify_keys, conflict_keys,
+                return_inserted, hidro_session,
             )
-
-            updates = []
-            for item in chunk:
-                key = tuple(item.get(attr) for attr in verify_keys)
-                if key in processed:
-                    continue
-                processed.add(key)
-
-                row_id = existing.get(key)
-                if row_id is None:
-                    new_entries.append(_row_mapping(model, item))
-                    continue
-
-                mapping = _row_mapping(model, item)
-                mapping["RegistroID"] = row_id
-                updates.append(mapping)
-
-            if updates:
-                hidro_session.bulk_update_mappings(model, updates)
-                hidro_session.commit()
-                logger.verbose(
-                    f"Updated {len(updates)} {model.__tablename__} rows."
-                )
-
-        for start in range(0, len(new_entries), mapping_chunk):
-            hidro_session.execute(
-                insert(table), new_entries[start:start + mapping_chunk]
-            )
-        if new_entries:
-            hidro_session.commit()
+        return _upsert_select_items(
+            model, items, verify_keys, hidro_session,
+        )
     finally:
         hidro_session.close()
-    return len(new_entries)
 
 
 def get_registro_ids(job_name: str, items):

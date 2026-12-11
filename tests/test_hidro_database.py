@@ -325,6 +325,36 @@ def test_upsert_items_spans_multiple_chunks(hidro_db):
     assert _count_rows(Rain) == 2500
 
 
+def test_upsert_items_skips_count_when_not_requested(hidro_db):
+    """The production path can skip the new-row lookup."""
+
+    items = normalize_items("Chuvas", [{
+        "codigoestacao":  1,
+        "Data_Hora_Dado": datetime(2024, 1, 1),
+        "Total":          10.0,
+    }])
+
+    assert upsert_items("Chuvas", items, return_inserted=False) == 0
+    assert upsert_items("Chuvas", items, return_inserted=False) == 0
+    assert _count_rows(Rain) == 1
+
+
+def test_conflict_keys_require_matching_unique_constraint():
+    """Only exact unique constraints may use ON CONFLICT."""
+
+    from hidrocli.database import get_hidro_model, get_verify_keys
+    from hidrocli.database.hidro import _conflict_keys
+
+    for name in ("Telemetria", "Chuvas", "QualAgua", "Cotas", "Vazoes"):
+        model = get_hidro_model(name)
+        keys = tuple(get_verify_keys(name))
+        assert _conflict_keys(model, keys) == keys
+
+    model = get_hidro_model("ResumoDescarga")
+    keys = tuple(get_verify_keys("ResumoDescarga"))
+    assert _conflict_keys(model, keys) is None
+
+
 def test_upsert_items_inserts_new_and_updates_existing(hidro_db):
     insert_hidro([
         Rain(EstacaoCodigo=1, Data=datetime(2024, 1, 1), Total=10.0),
