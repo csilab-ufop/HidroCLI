@@ -137,6 +137,30 @@ def test_normalize_periods_returns_no_interval_when_all_invalid():
     assert len(invalid) == 2
 
 
+def test_normalize_items_uses_column_types():
+    """Numeric and date columns get fast, type-aware conversions."""
+
+    row = normalize_items("Telemetria", [{
+        "codigoestacao": "12345",
+        "Data_Hora_Medicao": "2024-01-02 03:04:05.6",
+        "Cota_Sensor": "49581.25",
+        "Cota_Sensor_Status": "0",
+    }])[0]
+
+    assert row["EstacaoCodigo"] == 12345
+    assert row["Data_Hora_Medicao"] == datetime(2024, 1, 2, 3, 4, 5, 600000)
+    assert row["Cota_Sensor"] == 49581.25
+    assert row["Cota_Sensor_Status"] == 0
+
+
+def test_normalize_items_preserves_string_column_coercion():
+    """String columns keep the existing generic coercion behavior."""
+
+    row = normalize_items("Bacia", [{"Nome_Bacia": "123"}])[0]
+
+    assert row["Nome"] == 123
+
+
 def _count_rows(model):
     """Count rows for *model* using the patched Hidro connection."""
     import hidrocli.database.hidro as hidro

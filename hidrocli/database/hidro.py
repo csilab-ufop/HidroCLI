@@ -25,9 +25,10 @@ logger = logging.getLogger(__name__)
 
 import json
 from datetime import date, datetime
+from functools import lru_cache
 from typing import List
 
-from sqlalchemy import and_, insert, or_, select
+from sqlalchemy import DateTime, Float, Integer, and_, insert, or_, select
 
 from hidrocli.models.hidro import (
     HidroBase, State, Station, VerticalCrossSection, WaterQuality,
@@ -47,12 +48,69 @@ def coerce_value(value):
         try:
             return json.loads(value)
         except (json.JSONDecodeError, ValueError):
-            for fmt in _DATE_FORMATS:
-                try:
-                    return datetime.strptime(value, fmt)
-                except ValueError:
-                    continue
+            try:
+                return datetime.fromisoformat(value)
+            except ValueError:
+                for fmt in _DATE_FORMATS:
+                    try:
+                        return datetime.strptime(value, fmt)
+                    except ValueError:
+                        continue
     return value
+
+
+def _to_datetime(value):
+    """Coerce a raw value for a DateTime column."""
+
+    if not isinstance(value, str):
+        return value
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        for fmt in _DATE_FORMATS:
+            try:
+                return datetime.strptime(value, fmt)
+            except ValueError:
+                continue
+    return coerce_value(value)
+
+
+def _to_float(value):
+    """Coerce a raw value for a Float column."""
+
+    if not isinstance(value, str):
+        return value
+    try:
+        return float(value)
+    except ValueError:
+        return coerce_value(value)
+
+
+def _to_int(value):
+    """Coerce a raw value for an integer column."""
+
+    if not isinstance(value, str):
+        return value
+    try:
+        return int(value)
+    except ValueError:
+        pass
+    try:
+        return float(value)
+    except ValueError:
+        return coerce_value(value)
+
+
+def _converter(column):
+    """Return the coercion function for a model column."""
+
+    if isinstance(column.type, DateTime):
+        return _to_datetime
+    if isinstance(column.type, Float):
+        return _to_float
+    if isinstance(column.type, Integer):
+        return _to_int
+    return coerce_value
 
 
 def _station_type(value):
@@ -75,23 +133,40 @@ def _ana_fields(model):
     ]
 
 
+@lru_cache(maxsize=None)
+def _field_plan(job_name):
+    """Return ``(attribute, ana_key, converter)`` for every ANA field."""
+
+    model = get_hidro_model(job_name)
+    fields = [
+        (attr, key, _converter(model.__table__.columns[attr]))
+        for attr, key in _ana_fields(model)
+    ]
+
+    if job_name == "QualAgua":
+        status_model = get_hidro_model("QualAguaStatus")
+        fields += [
+            (attr, key, _converter(status_model.__table__.columns[attr]))
+            for attr, key in _ana_fields(status_model)
+            if key != "QualAguaID"
+        ]
+    if job_name == "PerfilTransversal":
+        for attr in ("Cota", "Distancia"):
+            column = model.__table__.columns.get(attr)
+            fields.append((
+                attr, attr,
+                _converter(column) if column is not None else coerce_value,
+            ))
+    return tuple(fields)
+
+
 def normalize_items(job_name, items):
     """Rename ANA keys to model attributes and coerce types in one pass."""
 
     if isinstance(items, dict):
         items = [items]
 
-    model  = get_hidro_model(job_name)
-    fields = _ana_fields(model)
-
-    if job_name == "QualAgua":
-        fields += [
-            (attr, key)
-            for attr, key in _ana_fields(get_hidro_model("QualAguaStatus"))
-            if key != "QualAguaID"
-        ]
-    if job_name == "PerfilTransversal":
-        fields += [("Cota", "Cota"), ("Distancia", "Distancia")]
+    fields = _field_plan(job_name)
 
     normalized = []
     for item in items:
@@ -100,8 +175,8 @@ def normalize_items(job_name, items):
             if str(key).startswith("_")
         }
         row.update({
-            attr: coerce_value(item[key])
-            for attr, key in fields
+            attr: converter(item[key])
+            for attr, key, converter in fields
             if key is not None and key in item
         })
         if job_name == "Estacao":
@@ -284,6 +359,16 @@ def _create_period_statement(model_name, only_code: bool,
     return statement
 
 
+@lru_cache(maxsize=None)
+def _mapping_keys(model):
+    """Return the model columns written by ``_row_mapping``."""
+
+    return tuple(
+        column.key for column in model.__table__.columns
+        if column.key not in ("RegistroID", "DataIns")
+    )
+
+
 def _row_mapping(model, item):
     """Return one normalized item as a model-column mapping.
 
@@ -291,11 +376,7 @@ def _row_mapping(model, item):
     so the writer can hand the mapping straight to a Core bulk insert.
     """
 
-    return {
-        column.key: item.get(column.key)
-        for column in model.__table__.columns
-        if column.key not in ("RegistroID", "DataIns")
-    }
+    return {key: item.get(key) for key in _mapping_keys(model)}
 
 
 def _existing_key_rows(model, verify_keys, chunk, session):
