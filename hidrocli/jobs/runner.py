@@ -1672,8 +1672,11 @@ def _handle_http_error(job: HidroJob, job_config: JobConfig, e) -> bool:
         return True
     if code is not None and 500 <= code < 600:
         _throttle()
-        logger.verbose(f"[WORKER JOB {job.ID}]: Server error {code}, skipping.")
-        return True
+        logger.warning(
+            f"[WORKER JOB {job.ID}]: Server error {code}, marking job FAILED."
+        )
+        _mark_failed(job, job_config)
+        return False
     if code == 417 and _is_sql_grammar(e.response):
         logger.verbose(f"[WORKER JOB {job.ID}]: {job_config} invalid: {e}")
         job.Status = JobConfig.Status.INVALID.value
@@ -1722,8 +1725,9 @@ def handle_job_request(job: HidroJob, job_config: JobConfig,
                        allow_api_fallback: bool = True) -> None:
     """Request one job, validate it and enqueue the result.
 
-    Skips the write for unauthorized or transient request errors, leaving the
-    job PENDING so a later run retries it.
+    Unauthorized, rate-limited, and token-service errors leave the job PENDING
+    for a later run. Data-request 5xx responses mark the job FAILED and
+    increment its retry count.
 
     A cache-only phase passes ``allow_api_fallback=False``: a cache miss raises
     :class:`CacheMiss`, which leaves the job PENDING without counting an API
@@ -1735,10 +1739,12 @@ def handle_job_request(job: HidroJob, job_config: JobConfig,
     _wait_throttle()
     limiter = _limiter
     phase_read_json = CONFIG.READ_JSON if read_json is None else read_json
+    token_pending = True
     try:
         with token_lock:
             _wait_throttle()  # honor a throttle set while queued for the token
             token = get_token()
+        token_pending = False
         if limiter is not None:
             limiter.acquire()
         try:
@@ -1762,6 +1768,13 @@ def handle_job_request(job: HidroJob, job_config: JobConfig,
         )
         return
     except HTTPError as e:
+        if token_pending:
+            _throttle()
+            logger.warning(
+                f"[WORKER JOB {job.ID}]: token request failed ({e}), "
+                f"retrying later."
+            )
+            return
         if _handle_http_error(job, job_config, e):
             return
     except Timeout as e:

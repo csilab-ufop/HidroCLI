@@ -1285,9 +1285,11 @@ def test_handle_job_request_skips_and_throttles_on_timeout(
 @patch('hidrocli.jobs.runner.write_queue')
 @patch('hidrocli.jobs.runner.request_job_data', side_effect=_http_error(504))
 @patch('hidrocli.jobs.runner.get_token', return_value="token")
-def test_handle_job_request_skips_on_server_error(mock_token, mock_request,
-                                                  mock_queue, mock_throttle):
-    """A 5xx server error leaves the job PENDING and throttles the pool."""
+def test_handle_job_request_marks_failed_on_server_error(mock_token,
+                                                         mock_request,
+                                                         mock_queue,
+                                                         mock_throttle):
+    """A data-request 5xx marks the job FAILED and increments retries."""
 
     config = hidrocli.jobs.runner.JobConfig.Series.GRANULOMETRY
     job    = MagicMock()
@@ -1298,9 +1300,9 @@ def test_handle_job_request_skips_on_server_error(mock_token, mock_request,
 
     hidrocli.jobs.runner.handle_job_request(job, config)
 
-    assert job.Status  == hidrocli.jobs.runner.JobConfig.Status.PENDING.value
-    assert job.Retries == 0
-    mock_queue.put.assert_not_called()
+    assert job.Status  == hidrocli.jobs.runner.JobConfig.Status.FAILED.value
+    assert job.Retries == 1
+    mock_queue.put.assert_called_once()
     mock_throttle.assert_called_once()
 
 
