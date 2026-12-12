@@ -189,7 +189,7 @@ def test_upsert_items_updates_existing_rows_in_bulk(hidro_db):
         for station in range(1, 121)
     ])
 
-    assert upsert_items(
+    upsert_items(
         "Chuvas",
         normalize_items("Chuvas", [
             {
@@ -199,7 +199,7 @@ def test_upsert_items_updates_existing_rows_in_bulk(hidro_db):
             }
             for station in range(1, 121)
         ]),
-    ) == 0
+    )
     session = hidro_db.get_session()
     try:
         assert session.query(Rain).filter(Rain.Total == 0.0).count() == 0
@@ -245,7 +245,7 @@ def test_upsert_items_keeps_distinct_discharge_measurements(hidro_db):
         ),
     ])
 
-    assert upsert_items(
+    upsert_items(
         "ResumoDescarga",
         normalize_items("ResumoDescarga", [{
             "codigoestacao":     1,
@@ -258,7 +258,7 @@ def test_upsert_items_keeps_distinct_discharge_measurements(hidro_db):
             "Vazao (m3/s)":      9.0,
             "Vel_Media (m/s)":   6.0,
         }]),
-    ) == 1
+    )
 
     assert _count_rows(DischargeMeasurement) == 2
     session = hidro_db.get_session()
@@ -283,14 +283,14 @@ def test_upsert_items_matches_nullable_key_fields(hidro_db):
         "Vel_Media (m/s)":   None,
     }
 
-    assert upsert_items(
+    upsert_items(
         "ResumoDescarga",
         normalize_items("ResumoDescarga", [dict(item)]),
-    ) == 1
-    assert upsert_items(
+    )
+    upsert_items(
         "ResumoDescarga",
         normalize_items("ResumoDescarga", [dict(item)]),
-    ) == 0
+    )
 
     assert _count_rows(DischargeMeasurement) == 1
 
@@ -318,25 +318,11 @@ def test_upsert_items_spans_multiple_chunks(hidro_db):
         for station in range(1, 2501)
     ]
 
-    assert upsert_items("Chuvas", normalize_items("Chuvas", items)) == 2500
+    upsert_items("Chuvas", normalize_items("Chuvas", items)) == 2500
     assert _count_rows(Rain) == 2500
 
-    assert upsert_items("Chuvas", normalize_items("Chuvas", items)) == 0
+    upsert_items("Chuvas", normalize_items("Chuvas", items)) == 0
     assert _count_rows(Rain) == 2500
-
-
-def test_upsert_items_skips_count_when_not_requested(hidro_db):
-    """The production path can skip the new-row lookup."""
-
-    items = normalize_items("Chuvas", [{
-        "codigoestacao":  1,
-        "Data_Hora_Dado": datetime(2024, 1, 1),
-        "Total":          10.0,
-    }])
-
-    assert upsert_items("Chuvas", items, return_inserted=False) == 0
-    assert upsert_items("Chuvas", items, return_inserted=False) == 0
-    assert _count_rows(Rain) == 1
 
 
 def test_conflict_keys_require_matching_unique_constraint():
@@ -360,7 +346,7 @@ def test_upsert_items_inserts_new_and_updates_existing(hidro_db):
         Rain(EstacaoCodigo=1, Data=datetime(2024, 1, 1), Total=10.0),
     ])
 
-    assert upsert_items(
+    upsert_items(
         "Chuvas",
         normalize_items("Chuvas", [
             {
@@ -374,7 +360,7 @@ def test_upsert_items_inserts_new_and_updates_existing(hidro_db):
                 "Total":          7.0,
             },
         ]),
-    ) == 1
+    )
 
     session = hidro_db.get_session()
     try:

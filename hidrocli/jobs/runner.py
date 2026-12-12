@@ -1969,7 +1969,7 @@ def write_data(job_config: JobConfig, jobs: List[HidroJob], items) -> float:
         if not isinstance(job_config, JobConfig.Base):
             filtered_items = filter_repeated_series_items(job_config, items)
 
-        upsert_items(job_config, filtered_items, return_inserted=False)
+        upsert_items(job_config, filtered_items)
         parent_ids = (get_registro_ids(str(job_config), filtered_items)
                       if job_config == JobConfig.Series.CROSS_SECTION else None)
         _record_provenance(job_config, job_config, filtered_items, parent_ids)
@@ -1977,8 +1977,7 @@ def write_data(job_config: JobConfig, jobs: List[HidroJob], items) -> float:
         if job_config == JobConfig.Series.WATER_QUALITY:
             status_items = _water_quality_status_items(filtered_items)
             if status_items:
-                upsert_items(f'{job_config}Status', status_items,
-                             return_inserted=False)
+                upsert_items(f'{job_config}Status', status_items)
                 _record_provenance(job_config, f'{job_config}Status', status_items)
 
         elif job_config == JobConfig.Series.CROSS_SECTION:

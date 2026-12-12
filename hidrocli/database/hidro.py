@@ -438,7 +438,7 @@ def _conflict_keys(model, verify_keys):
     return None
 
 
-def _upsert_select_items(model, items, verify_keys, session) -> int:
+def _upsert_select_items(model, items, verify_keys, session) -> None:
     """Upsert by selecting existing keys and updating their rows."""
 
     table         = model.__table__
@@ -484,11 +484,10 @@ def _upsert_select_items(model, items, verify_keys, session) -> int:
         )
     if new_entries:
         session.commit()
-    return len(new_entries)
 
 
 def _upsert_conflict_items(model, items, verify_keys, conflict_keys,
-                           return_inserted, session) -> int:
+                           session) -> None:
     """Upsert eligible models with SQLite ``ON CONFLICT DO UPDATE``."""
 
     table        = model.__table__
@@ -509,20 +508,6 @@ def _upsert_conflict_items(model, items, verify_keys, conflict_keys,
         seen.add(key)
         unique_items.append(item)
 
-    new_count = 0
-    if return_inserted:
-        select_chunk = max(1, 20_000 // max(1, len(verify_keys)))
-        existing = {}
-        for start in range(0, len(unique_items), select_chunk):
-            existing.update(_existing_key_rows(
-                model, verify_keys,
-                unique_items[start:start + select_chunk], session,
-            ))
-        new_count = sum(
-            1 for item in unique_items
-            if tuple(item.get(attr) for attr in verify_keys) not in existing
-        )
-
     mapping_chunk = max(1, 200_000 // max(1, len(table.columns)))
     for start in range(0, len(unique_items), mapping_chunk):
         chunk = unique_items[start:start + mapping_chunk]
@@ -536,20 +521,17 @@ def _upsert_conflict_items(model, items, verify_keys, conflict_keys,
             statement, [_row_mapping(model, item) for item in chunk]
         )
         session.commit()
-    return new_count
 
 
-def upsert_items(job_name: str, items, *, return_inserted: bool = True) -> int:
+def upsert_items(job_name: str, items) -> None:
     """Insert or update ``items`` for the job's Hidro model.
 
     Models whose unique constraint matches the upsert identity use SQLite
     ``ON CONFLICT DO UPDATE``. Other models keep the select/update path.
-    ``return_inserted`` controls the extra lookup for ON CONFLICT models;
-    fallback models always compute it because they need the existing IDs.
     """
 
     if not items:
-        return 0
+        return
 
     model         = get_hidro_model(job_name)
     verify_keys   = tuple(get_verify_keys(job_name))
@@ -557,13 +539,14 @@ def upsert_items(job_name: str, items, *, return_inserted: bool = True) -> int:
     hidro_session = HIDRO_DB.get_session()
     try:
         if conflict_keys is not None:
-            return _upsert_conflict_items(
+            _upsert_conflict_items(
                 model, items, verify_keys, conflict_keys,
-                return_inserted, hidro_session,
+                hidro_session,
             )
-        return _upsert_select_items(
-            model, items, verify_keys, hidro_session,
-        )
+        else:
+            _upsert_select_items(
+                model, items, verify_keys, hidro_session,
+            )
     finally:
         hidro_session.close()
 
