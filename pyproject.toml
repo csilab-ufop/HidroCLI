@@ -24,7 +24,6 @@ hidro-orm    = "hidro_orm.cli:main"
 [project.optional-dependencies]
 dev      = ["pytest", "pytest-cov"]
 release  = ["python-semantic-release~=10.6", "build"]
-examples = ["plotly", "geobr"]
 
 [tool.setuptools.packages.find]
 include = ["hidrocli", "hidrocli.*", "hidro_orm", "hidro_orm.*"]
